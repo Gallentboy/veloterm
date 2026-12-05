@@ -1,6 +1,6 @@
 {
   "name": "veloterm",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,7 +18,7 @@
   "dependencies": {
     "@tanstack/react-table": "^8.21.3",
     "@tanstack/react-virtual": "^3.14.26",
-    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-log": "^2.10.2",
     "@xterm/addon-canvas": "^0.7.0",
@@ -48,7 +48,7 @@
     "@rsbuild/core": "^2.3.1",
     "@rsbuild/plugin-react": "^2.1.1",
     "@rsbuild/plugin-tailwindcss": "^2.0.3",
-    "@tauri-apps/cli": "^2.12.5",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^24.19.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

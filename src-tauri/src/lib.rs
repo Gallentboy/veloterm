@@ -45,6 +45,10 @@ pub mod decompiler;
 pub mod fleet_exec;
 /// WebHook 守护服务与动态路由执行
 pub mod webhook;
+/// 本地文本文件比对选取与读取
+pub mod local_diff;
+/// 通用压缩包（ZIP/JAR/WAR/TAR/TAR.GZ）内部文件编辑与写回
+pub mod archive_editor;
 
 #[tauri::command]
 fn is_apple_silicon() -> bool {
@@ -282,6 +286,15 @@ pub fn run() {
 	            webhook::webhook_logs_list,
 	            webhook::webhook_logs_clear,
 	            webhook::webhook_log_replay,
+	            local_diff::diff_pick_local_file,
+	            local_diff::diff_read_local_file,
+	            archive_editor::archive_editor_pick_archive,
+	            archive_editor::archive_editor_pick_replacement_file,
+	            archive_editor::archive_editor_pick_save_path,
+	            archive_editor::archive_editor_open,
+	            archive_editor::archive_editor_read_entry_text,
+	            archive_editor::archive_editor_extract_entry,
+	            archive_editor::archive_editor_apply_changes,
 	        ])
         .on_menu_event(|app, event| {
             use tauri::Emitter;

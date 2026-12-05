@@ -351,6 +351,48 @@ Shows exactly what differs between two files — side by side or as one continuo
 ### Tips
 - The two files can live on different servers.`,
       },
+      {
+        id: 'files-text-diff',
+        title: 'Standalone File & JSON Diff',
+        badge: 'JSON Diff',
+        keywords: ['file diff', 'json', 'sort keys', 'loose types', 'case insensitive', 'compare'],
+        content: `### What it does
+A standalone workspace for comparing local text files or pasted snippets, with structural JSON comparison that sorts keys consistently and supports configurable type and case matching rules.
+
+### Where to find it
+- Click **File Diff** in the left sidebar, or jump via the Command Palette.
+
+### How to use it
+1. In **Edit Source**, load content into the left and right panes by pasting text, clicking **Open File**, or dropping local files onto either pane.
+2. Choose **Text** or **JSON** mode in the toolbar (a quick-switch hint appears when JSON is detected):
+   - **JSON mode**: Recursively sorts object keys consistently before comparing, with independent toggles for **Loose Types ("1" == 1)** (numbers/booleans vs strings), **Ignore Value Case**, and **Ignore Key Case**.
+   - **Text mode**: Supports **Ignore Case** and **Ignore Trimmed Whitespace**.
+3. Switch to **Diff View** to inspect changes side-by-side or inline, jump between differences, swap sides, and view counts of equivalences ignored by your rules.
+
+### Tips
+- **Edit Source** and **Diff View** are separated so toggling comparison rules never alters your original input.
+- Local file loading rejects binary files (up to 5 MiB per file) and automatically strips UTF-8 BOM.`,
+      },
+      {
+        id: 'files-archive-editor',
+        title: 'In-Place Archive Editor (ZIP / JAR / WAR / TAR.GZ)',
+        badge: 'Archive',
+        keywords: ['archive', 'jar', 'war', 'zip', 'tar', 'tar.gz', 'edit', 'replace', 'delete'],
+        content: `### What it does
+Browse, edit text files, replace, add, or delete entries directly inside archives (\`.zip\`, \`.jar\`, \`.war\`, \`.ear\`, \`.apk\`, \`.tar\`, \`.tar.gz\`, \`.tgz\`, \`.7z\`; \`.rar\` is supported in read-only mode for browsing, text preview, and extraction) without manual extraction and repacking.
+
+### Where to find it
+- Click **Archive** in the left sidebar, or jump via the Command Palette.
+
+### How to use it
+1. Click **Open Archive** or drop a local archive file into the window to inspect its entry tree.
+2. **Edit text**: Click any text entry (such as \`application.yml\`, \`MANIFEST.MF\`, \`.properties\`, \`.xml\`) to edit in the built-in Monaco editor. Edits are staged with an \`[M]\` badge.
+3. **Replace / Add / Delete**: Use the inline row actions on files or folders to replace entries, create new text files, add local files, or mark entries for deletion (\`[R]\` / \`[+]\` / \`[D]\` badges, all undoable).
+4. Click **Save Archive** (or press \`⌘S\` / \`Ctrl+S\`) to atomically write all staged changes back in one pass. Toggle **Backup .bak before write** (unchecked by default) if you want a backup copy.
+
+### Tips
+- Unmodified entries in ZIP/JAR/WAR archives (including \`Stored\` nested JARs under \`BOOT-INF/lib/\`) are copied verbatim without recompression, preserving \`java -jar\` compatibility.`,
+      },
     ],
   },
   {
