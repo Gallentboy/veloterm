@@ -654,10 +654,7 @@ if (!existsSync(sdkInclude)) {
   console.log(`[build-tools] 解包仓库内 Npcap SDK ${NPCAP_SDK_VER}`);
   copyFileSync(vendoredZip, zip);
   mkdirSync(sdkDir, { recursive: true });
-  execSync(
-    `powershell -NoProfile -Command "Expand-Archive -LiteralPath '${zip}' -DestinationPath '${sdkDir}' -Force"`,
-    { stdio: 'inherit' },
-  );
+  execSync(`tar -xf "${zip}" -C "${sdkDir}"`, { stdio: 'inherit' });
   if (!existsSync(sdkInclude)) {
     console.error(`[build-tools] Npcap SDK 解压后仍缺 ${sdkInclude}`);
     process.exit(1);

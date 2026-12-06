@@ -169,7 +169,7 @@ try {
   console.log(`[prepare-jre] 正在解压资产...`);
   if (targetConfig.isZip) {
     if (process.platform === 'win32') {
-      execSync(`powershell -NoProfile -Command "Expand-Archive -Path '${cachedAssetPath}' -DestinationPath '${tempExtractDir}' -Force"`, {
+      execSync(`tar -xf "${cachedAssetPath}" -C "${tempExtractDir}"`, {
         stdio: 'inherit',
       });
     } else {
