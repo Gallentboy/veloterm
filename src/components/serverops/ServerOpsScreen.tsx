@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertCircle,
+  Box,
   Cpu,
   FileText,
   HardDrive,
@@ -12,6 +13,7 @@ import {
   Server,
   Skull,
   Square,
+  Terminal,
   X,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -25,7 +27,20 @@ import { Spinner } from '@/components/ui/spinner';
 import { useHostsStore } from '@/hosts/HostsProvider';
 import { cn } from '@/lib/utils';
 
-type OpsTab = 'ports' | 'systemd' | 'disk';
+type OpsTab = 'ports' | 'systemd' | 'disk' | 'docker';
+
+interface DockerContainerInfo {
+  runtime: 'docker' | 'podman';
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+  cpuPercent: string;
+  memUsage: string;
+  memPercent: string;
+}
 
 interface ListeningPortInfo {
   proto: string;
@@ -87,6 +102,10 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
   const [units, setUnits] = useState<SystemdUnitInfo[]>([]);
   const [diskOverview, setDiskOverview] = useState<ServerDiskOverview | null>(null);
   const [scanPath, setScanPath] = useState('/var/log');
+  const [containers, setContainers] = useState<DockerContainerInfo[]>([]);
+  const [dockerLogsTarget, setDockerLogsTarget] = useState<DockerContainerInfo | null>(null);
+  const [dockerLogsText, setDockerLogsText] = useState('');
+  const [dockerLogsLoading, setDockerLogsLoading] = useState(false);
 
   const [journalUnit, setJournalUnit] = useState<string | null>(null);
   const [journalText, setJournalText] = useState('');
@@ -125,6 +144,9 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
       } else if (activeTab === 'systemd') {
         const list = await invoke<SystemdUnitInfo[]>('server_ops_systemd_list', { hostId });
         setUnits(list);
+      } else if (activeTab === 'docker') {
+        const list = await invoke<DockerContainerInfo[]>('server_ops_docker_list', { hostId });
+        setContainers(list);
       } else {
         const res = await invoke<ServerDiskOverview>('server_ops_disk_overview', {
           hostId,
@@ -205,6 +227,69 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     [selectedHostId],
   );
 
+  const handleDockerAction = useCallback(
+    async (container: DockerContainerInfo, action: 'start' | 'stop' | 'restart') => {
+      if (!selectedHostId) return;
+      setLoading(true);
+      setError(null);
+      try {
+        await invoke('server_ops_docker_action', {
+          hostId: Number(selectedHostId),
+          runtime: container.runtime,
+          containerId: container.id,
+          action,
+        });
+        await loadCurrentTab();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      }
+    },
+    [selectedHostId, loadCurrentTab],
+  );
+
+  const handleViewDockerLogs = useCallback(
+    async (container: DockerContainerInfo) => {
+      if (!selectedHostId) return;
+      setDockerLogsTarget(container);
+      setDockerLogsLoading(true);
+      try {
+        const logs = await invoke<string>('server_ops_docker_logs', {
+          hostId: Number(selectedHostId),
+          runtime: container.runtime,
+          containerId: container.id,
+          lines: 200,
+        });
+        setDockerLogsText(logs);
+      } catch (err) {
+        setDockerLogsText(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDockerLogsLoading(false);
+      }
+    },
+    [selectedHostId],
+  );
+
+  const handleEnterContainerShell = useCallback(
+    (container: DockerContainerInfo) => {
+      const hostId = Number(selectedHostId);
+      if (!hostId || Number.isNaN(hostId)) return;
+      const host = hosts.find((h) => h.id === hostId);
+      window.dispatchEvent(
+        new CustomEvent('veloterm:open-container-shell', {
+          detail: {
+            hostId,
+            hostName: host?.name ?? String(hostId),
+            containerId: container.id,
+            containerName: container.name,
+            runtime: container.runtime,
+          },
+        }),
+      );
+    },
+    [selectedHostId, hosts],
+  );
+
   const filteredPorts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return ports;
@@ -238,6 +323,18 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     );
   }, [units, searchQuery]);
 
+  const filteredContainers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return containers;
+    return containers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.id.toLowerCase().includes(q) ||
+        c.image.toLowerCase().includes(q) ||
+        c.state.toLowerCase().includes(q),
+    );
+  }, [containers, searchQuery]);
+
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {/* 顶部栏：主机选择 + Tab + 刷新 */}
@@ -262,6 +359,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
               [
                 { id: 'ports', label: t('serverOps.tabPorts'), icon: Network },
                 { id: 'systemd', label: t('serverOps.tabSystemd'), icon: Activity },
+                { id: 'docker', label: t('serverOps.tabDocker'), icon: Box },
                 { id: 'disk', label: t('serverOps.tabDisk'), icon: HardDrive },
               ] as const
             ).map((tab) => {
@@ -569,6 +667,173 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                   </div>
                   <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
                     {journalText}
+                  </pre>
+                </div>
+              ) : null}
+            </div>
+          ) : activeTab === 'docker' ? (
+            <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                <div className="min-h-0 flex-1 overflow-auto">
+                  <table className="w-full border-collapse text-left text-ui-xs">
+                    <thead className="sticky top-0 bg-surface text-foreground-subtle">
+                      <tr className="border-b border-border/50">
+                        <th className="px-3 py-1.5 font-medium">{t('serverOps.containerName')}</th>
+                        <th className="px-3 py-1.5 font-medium">{t('serverOps.containerImage')}</th>
+                        <th className="px-3 py-1.5 font-medium">{t('serverOps.containerState')}</th>
+                        <th className="px-3 py-1.5 font-medium">CPU / MEM</th>
+                        <th className="px-3 py-1.5 font-medium">{t('serverOps.containerPorts')}</th>
+                        <th className="px-3 py-1.5 text-right font-medium">{t('serverOps.action')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredContainers.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-3 py-6 text-center text-foreground-subtlest">
+                            {t('serverOps.noContainers')}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredContainers.map((c) => (
+                          <tr
+                            key={`${c.runtime}-${c.id}`}
+                            className="border-b border-border/30 hover:bg-hover/40"
+                          >
+                            <td className="px-3 py-1.5">
+                              <div className="font-mono font-medium text-foreground">{c.name}</div>
+                              <div className="font-mono text-[10px] text-foreground-subtlest">
+                                {c.runtime} · {c.id}
+                              </div>
+                            </td>
+                            <td className="max-w-[180px] truncate px-3 py-1.5 font-mono text-foreground-subtle">
+                              {c.image}
+                            </td>
+                            <td className="px-3 py-1.5">
+                              <span
+                                className={cn(
+                                  'inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold',
+                                  c.state === 'running'
+                                    ? 'bg-terminal-green/15 text-terminal-green'
+                                    : 'bg-surface text-foreground-subtlest',
+                                )}
+                              >
+                                {c.state}
+                              </span>
+                              <div className="mt-0.5 max-w-[140px] truncate text-[10px] text-foreground-subtlest">
+                                {c.status}
+                              </div>
+                            </td>
+                            <td className="px-3 py-1.5 font-mono text-[11px] text-foreground-subtle">
+                              <div>CPU {c.cpuPercent}</div>
+                              <div className="text-[10px] text-foreground-subtlest">
+                                {c.memPercent} ({c.memUsage})
+                              </div>
+                            </td>
+                            <td className="max-w-[160px] truncate px-3 py-1.5 font-mono text-[11px] text-foreground-subtlest">
+                              {c.ports || '-'}
+                            </td>
+                            <td className="px-3 py-1.5 text-right">
+                              <div className="inline-flex items-center gap-0.5">
+                                {c.state !== 'running' ? (
+                                  <ControlHintTooltip title={t('serverOps.containerStart')} side="top">
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      onClick={() => void handleDockerAction(c, 'start')}
+                                      className="size-6 text-terminal-green"
+                                    >
+                                      <Play className="size-3" />
+                                    </Button>
+                                  </ControlHintTooltip>
+                                ) : null}
+                                <ControlHintTooltip title={t('serverOps.containerRestart')} side="top">
+                                  <Button
+                                    type="button"
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    onClick={() => void handleDockerAction(c, 'restart')}
+                                    className="size-6 text-terminal-blue"
+                                  >
+                                    <RotateCw className="size-3" />
+                                  </Button>
+                                </ControlHintTooltip>
+                                {c.state === 'running' ? (
+                                  <ControlHintTooltip title={t('serverOps.containerStop')} side="top">
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      onClick={() => void handleDockerAction(c, 'stop')}
+                                      className="size-6 text-terminal-red"
+                                    >
+                                      <Square className="size-3" />
+                                    </Button>
+                                  </ControlHintTooltip>
+                                ) : null}
+                                <ControlHintTooltip title={t('serverOps.containerLogs')} side="top">
+                                  <Button
+                                    type="button"
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    onClick={() => void handleViewDockerLogs(c)}
+                                    className="size-6 text-foreground-subtle"
+                                  >
+                                    <FileText className="size-3" />
+                                  </Button>
+                                </ControlHintTooltip>
+                                {c.state === 'running' ? (
+                                  <ControlHintTooltip title={t('serverOps.containerShell')} side="top">
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      onClick={() => handleEnterContainerShell(c)}
+                                      className="size-6 text-accent"
+                                    >
+                                      <Terminal className="size-3" />
+                                    </Button>
+                                  </ControlHintTooltip>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {dockerLogsTarget ? (
+                <div className="flex w-[440px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                  <div className="flex items-center justify-between border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs">
+                    <span className="truncate font-mono font-semibold text-foreground">
+                      {dockerLogsTarget.runtime} logs: {dockerLogsTarget.name}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        onClick={() => void handleViewDockerLogs(dockerLogsTarget)}
+                        className="size-6"
+                      >
+                        <RefreshCw className={cn('size-3', dockerLogsLoading && 'animate-spin')} />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        onClick={() => setDockerLogsTarget(null)}
+                        className="size-6"
+                      >
+                        <X className="size-3" />
+                      </Button>
+                    </div>
+                  </div>
+                  <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                    {dockerLogsText}
                   </pre>
                 </div>
               ) : null}

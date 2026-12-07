@@ -1,6 +1,7 @@
 //! 主机快捷运维面板（Server Ops）：复用 SFTP/SSH 旁路 exec 通道，提供
 //! 监听端口、Top 进程、Systemd 服务管理与日志、磁盘/inode 与大目录定位。
 
+use std::collections::HashMap;
 use serde::Serialize;
 use tauri::State;
 
@@ -365,6 +366,191 @@ pub async fn server_ops_disk_overview(
     Ok(ServerDiskOverview { mounts, top_dirs })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerInfo {
+    pub runtime: String,
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub status: String,
+    pub ports: String,
+    pub cpu_percent: String,
+    pub mem_usage: String,
+    pub mem_percent: String,
+}
+
+fn validate_container_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("Invalid container ID".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return Err(format!("Unsafe container ID: '{trimmed}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_runtime(runtime: &str) -> Result<&'static str, String> {
+    match runtime.trim() {
+        "docker" => Ok("docker"),
+        "podman" => Ok("podman"),
+        other => Err(format!("Unsupported container runtime: '{other}'")),
+    }
+}
+
+fn parse_docker_ps_output(runtime: &str, raw: &str) -> Vec<DockerContainerInfo> {
+    let mut items = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("__RT__:") || trimmed == "__NO_RUNTIME__" {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        let full_id = cols[0].trim();
+        let short_id = if full_id.len() > 12 {
+            &full_id[..12]
+        } else {
+            full_id
+        };
+        items.push(DockerContainerInfo {
+            runtime: runtime.to_string(),
+            id: short_id.to_string(),
+            name: cols[1].trim().trim_start_matches('/').to_string(),
+            image: cols[2].trim().to_string(),
+            state: cols[3].trim().to_lowercase(),
+            status: cols[4].trim().to_string(),
+            ports: cols.get(5).map(|s| s.trim().to_string()).unwrap_or_default(),
+            cpu_percent: "-".to_string(),
+            mem_usage: "-".to_string(),
+            mem_percent: "-".to_string(),
+        });
+    }
+    items
+}
+
+fn parse_docker_stats_output(raw: &str) -> HashMap<String, (String, String, String)> {
+    let mut map = HashMap::new();
+    for line in raw.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        let id = cols[0].trim();
+        let short_id = if id.len() > 12 { &id[..12] } else { id };
+        let name = cols[1].trim().trim_start_matches('/');
+        let tuple = (
+            cols[2].trim().to_string(),
+            cols[3].trim().to_string(),
+            cols[4].trim().to_string(),
+        );
+        if !short_id.is_empty() {
+            map.insert(short_id.to_string(), tuple.clone());
+        }
+        if !name.is_empty() {
+            map.insert(name.to_string(), tuple);
+        }
+    }
+    map
+}
+
+#[tauri::command]
+pub async fn server_ops_docker_list(
+    host_id: i64,
+    state: State<'_, SftpState>,
+) -> Result<Vec<DockerContainerInfo>, String> {
+    let ps_cmd = "LC_ALL=C sh -c 'if command -v docker >/dev/null 2>&1; then echo __RT__:docker; docker ps -a --no-trunc --format \"{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}\" 2>&1; elif command -v podman >/dev/null 2>&1; then echo __RT__:podman; podman ps -a --no-trunc --format \"{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}\" 2>&1; else echo __NO_RUNTIME__; fi'";
+    let (out, code) = exec_on_host(&state, host_id, ps_cmd, 12).await?;
+    if out.contains("__NO_RUNTIME__") {
+        return Err("Neither docker nor podman is available on this host".to_string());
+    }
+    let runtime = if out.contains("__RT__:podman") {
+        "podman"
+    } else {
+        "docker"
+    };
+    let mut containers = parse_docker_ps_output(runtime, &out);
+    if containers.is_empty() && code.unwrap_or(0) != 0 {
+        let err_msg = out
+            .lines()
+            .filter(|l| !l.trim().starts_with("__RT__:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !err_msg.trim().is_empty() {
+            return Err(err_msg.trim().to_string());
+        }
+    }
+
+    if containers.iter().any(|c| c.state == "running") {
+        let stats_cmd = format!(
+            "LC_ALL=C {runtime} stats --no-stream --format '{{{{.ID}}}}\\t{{{{.Name}}}}\\t{{{{.CPUPerc}}}}\\t{{{{.MemUsage}}}}\\t{{{{.MemPerc}}}}' 2>/dev/null"
+        );
+        if let Ok((stats_out, _)) = exec_on_host(&state, host_id, &stats_cmd, 12).await {
+            let stats_map = parse_docker_stats_output(&stats_out);
+            for item in &mut containers {
+                if let Some((cpu, mem_usage, mem_pct)) =
+                    stats_map.get(&item.id).or_else(|| stats_map.get(&item.name))
+                {
+                    item.cpu_percent = cpu.clone();
+                    item.mem_usage = mem_usage.clone();
+                    item.mem_percent = mem_pct.clone();
+                }
+            }
+        }
+    }
+
+    Ok(containers)
+}
+
+#[tauri::command]
+pub async fn server_ops_docker_action(
+    host_id: i64,
+    runtime: String,
+    container_id: String,
+    action: String,
+    state: State<'_, SftpState>,
+) -> Result<String, String> {
+    let rt = validate_runtime(&runtime)?;
+    let cid = validate_container_id(&container_id)?;
+    let safe_action = match action.trim() {
+        "start" | "stop" | "restart" => action.trim(),
+        other => return Err(format!("Unsupported container action: '{other}'")),
+    };
+    let cmd = format!("{rt} {safe_action} {cid} 2>&1");
+    let (out, code) = exec_on_host(&state, host_id, &cmd, 25).await?;
+    if code.unwrap_or(0) != 0 {
+        return Err(if out.trim().is_empty() {
+            format!("{rt} {safe_action} failed")
+        } else {
+            out.trim().to_string()
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn server_ops_docker_logs(
+    host_id: i64,
+    runtime: String,
+    container_id: String,
+    lines: Option<u32>,
+    state: State<'_, SftpState>,
+) -> Result<String, String> {
+    let rt = validate_runtime(&runtime)?;
+    let cid = validate_container_id(&container_id)?;
+    let n = lines.unwrap_or(200).min(2000);
+    let cmd = format!("{rt} logs --tail {n} --timestamps {cid} 2>&1");
+    let (out, _) = exec_on_host(&state, host_id, &cmd, 15).await?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +587,35 @@ tcp LISTEN 0 511 127.0.0.1:8080 0.0.0.0:* users:((\"java\",pid=2233,fd=12))\n";
         assert_eq!(mounts[0].use_percent, 40);
         assert_eq!(mounts[0].inode_percent, Some(25));
         assert_eq!(mounts[0].mounted_on, "/");
+    }
+
+    #[test]
+    fn parses_docker_ps_and_stats() {
+        let ps = "__RT__:docker\n\
+            abcdef1234567890\tweb-api\tnginx:1.25\trunning\tUp 2 hours\t0.0.0.0:80->80/tcp\n\
+            9988776655443322\tredis-cache\tredis:7\texited\tExited (0) 1 day ago\t\n";
+        let mut items = parse_docker_ps_output("docker", ps);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "abcdef123456");
+        assert_eq!(items[0].name, "web-api");
+        assert_eq!(items[0].state, "running");
+        assert_eq!(items[1].state, "exited");
+
+        let stats = "abcdef123456\tweb-api\t1.25%\t64MiB / 8GiB\t0.78%\n";
+        let map = parse_docker_stats_output(stats);
+        let entry = map.get(&items[0].id).expect("stats for container");
+        items[0].cpu_percent = entry.0.clone();
+        items[0].mem_usage = entry.1.clone();
+        items[0].mem_percent = entry.2.clone();
+        assert_eq!(items[0].cpu_percent, "1.25%");
+        assert_eq!(items[0].mem_percent, "0.78%");
+    }
+
+    #[test]
+    fn validates_container_id_against_injection() {
+        assert!(validate_container_id("web-api_1.0").is_ok());
+        assert!(validate_container_id("abcdef123456").is_ok());
+        assert!(validate_container_id("foo; rm -rf /").is_err());
+        assert!(validate_container_id("").is_err());
     }
 }

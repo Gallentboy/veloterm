@@ -49,6 +49,7 @@ import { getDbKv, setDbKv } from '@/services/dbStorage';
 import { useSftpStore } from '@/services/SftpProvider';
 import { useEditorStore } from '@/editor/EditorProvider';
 import { useTerminalStore } from '@/terminal/TerminalProvider';
+import { terminalSessionRegistry } from '@/terminal/terminalSessionRegistry';
 
 /** 主面板圆角（ZCode workspaceShellWindowChrome 规则）：macOS Tahoe 26+ 为 12px。 */
 const WORKSPACE_PANEL_RADIUS_PX = 12;
@@ -128,7 +129,7 @@ export function AppShell() {
   }, []);
 
   const { isSidebarVisible, toggleSidebar } = useAppPanels();
-  const { createSession } = useTerminalStore();
+  const { createSession, transport } = useTerminalStore();
   const { createSession: createSftpSession } = useSftpStore();
   const [page, setPage] = useState<Page>('home');
   const [isAiChatOpen, setAiChatOpen] = useState(false);
@@ -172,6 +173,57 @@ export function AppShell() {
       window.removeEventListener('veloterm:open-archive-remote', onOpenArchiveRemote);
     };
   }, []);
+
+  // 监听 Server Ops Docker 一键「进入容器终端」事件
+  useEffect(() => {
+    const pendingTimers: number[] = [];
+    const onOpenContainerShell = (evt: Event) => {
+      const detail = (
+        evt as CustomEvent<{
+          hostId: number;
+          hostName: string;
+          containerId: string;
+          containerName: string;
+          runtime: 'docker' | 'podman';
+        }>
+      ).detail;
+      if (!detail?.hostId || !detail?.containerId) return;
+
+      const rt = detail.runtime === 'podman' ? 'podman' : 'docker';
+      const safeId = detail.containerId.replace(/[^A-Za-z0-9_.:-]/g, '');
+      if (!safeId) return;
+
+      const sessionId = createSession({
+        hostId: detail.hostId,
+        customTitle: `${detail.hostName} · ${detail.containerName || safeId}`,
+      });
+      setPage('terminal');
+
+      const start = Date.now();
+      const pollTimer = window.setInterval(() => {
+        const termId = terminalSessionRegistry.getTerminalId(sessionId);
+        if (termId !== null) {
+          window.clearInterval(pollTimer);
+          const sendTimer = window.setTimeout(() => {
+            const cmd = `${rt} exec -it ${safeId} /bin/sh -c 'command -v bash >/dev/null && exec bash || exec sh'\n`;
+            void transport.write({ id: termId, data: new TextEncoder().encode(cmd) });
+          }, 350);
+          pendingTimers.push(sendTimer);
+        } else if (Date.now() - start > 20_000) {
+          window.clearInterval(pollTimer);
+        }
+      }, 80);
+      pendingTimers.push(pollTimer);
+    };
+    window.addEventListener('veloterm:open-container-shell', onOpenContainerShell);
+    return () => {
+      window.removeEventListener('veloterm:open-container-shell', onOpenContainerShell);
+      for (const t of pendingTimers) {
+        window.clearInterval(t);
+        window.clearTimeout(t);
+      }
+    };
+  }, [createSession, transport]);
 
   const openAiChat = (prompt?: string) => {
     setAiInitialPrompt(prompt ?? null);
