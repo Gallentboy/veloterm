@@ -1,0 +1,671 @@
+import {
+  Activity,
+  AlertCircle,
+  Cpu,
+  FileText,
+  HardDrive,
+  Network,
+  Play,
+  RefreshCw,
+  RotateCw,
+  Search,
+  Server,
+  Skull,
+  Square,
+  X,
+} from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
+import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { SelectMenu } from '@/components/ui/SelectMenu';
+import { Spinner } from '@/components/ui/spinner';
+import { useHostsStore } from '@/hosts/HostsProvider';
+import { cn } from '@/lib/utils';
+
+type OpsTab = 'ports' | 'systemd' | 'disk';
+
+interface ListeningPortInfo {
+  proto: string;
+  localAddr: string;
+  pid: number | null;
+  process: string;
+}
+
+interface ProcessInfo {
+  pid: number;
+  user: string;
+  cpu: string;
+  mem: string;
+  rssKb: number;
+  command: string;
+}
+
+interface SystemdUnitInfo {
+  unit: string;
+  load: string;
+  active: string;
+  sub: string;
+  description: string;
+}
+
+interface DiskMountInfo {
+  filesystem: string;
+  size: string;
+  used: string;
+  avail: string;
+  usePercent: number;
+  inodePercent: number | null;
+  mountedOn: string;
+}
+
+interface DirUsageItem {
+  size: string;
+  path: string;
+}
+
+interface ServerDiskOverview {
+  mounts: DiskMountInfo[];
+  topDirs: DirUsageItem[];
+}
+
+export const ServerOpsScreen = memo(function ServerOpsScreen() {
+  const { t } = useTranslation();
+  const { hosts } = useHostsStore();
+  const [selectedHostId, setSelectedHostId] = useState<string>(() =>
+    hosts[0] ? String(hosts[0].id) : '',
+  );
+  const [activeTab, setActiveTab] = useState<OpsTab>('ports');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [ports, setPorts] = useState<ListeningPortInfo[]>([]);
+  const [processes, setProcesses] = useState<ProcessInfo[]>([]);
+  const [units, setUnits] = useState<SystemdUnitInfo[]>([]);
+  const [diskOverview, setDiskOverview] = useState<ServerDiskOverview | null>(null);
+  const [scanPath, setScanPath] = useState('/var/log');
+
+  const [journalUnit, setJournalUnit] = useState<string | null>(null);
+  const [journalText, setJournalText] = useState('');
+  const [journalLoading, setJournalLoading] = useState(false);
+
+  const [killConfirm, setKillConfirm] = useState<{
+    pid: number;
+    label: string;
+    force: boolean;
+  } | null>(null);
+  const [killBusy, setKillBusy] = useState(false);
+
+  const hostOptions = useMemo(
+    () =>
+      hosts.map((h) => ({
+        value: String(h.id),
+        label: h.name,
+        subLabel: `${h.username}@${h.host}:${h.port}`,
+      })),
+    [hosts],
+  );
+
+  const loadCurrentTab = useCallback(async () => {
+    const hostId = Number(selectedHostId);
+    if (!selectedHostId || Number.isNaN(hostId)) return;
+    setLoading(true);
+    setError(null);
+    try {
+      if (activeTab === 'ports') {
+        const [pList, procList] = await Promise.all([
+          invoke<ListeningPortInfo[]>('server_ops_ports', { hostId }),
+          invoke<ProcessInfo[]>('server_ops_processes', { hostId }),
+        ]);
+        setPorts(pList);
+        setProcesses(procList);
+      } else if (activeTab === 'systemd') {
+        const list = await invoke<SystemdUnitInfo[]>('server_ops_systemd_list', { hostId });
+        setUnits(list);
+      } else {
+        const res = await invoke<ServerDiskOverview>('server_ops_disk_overview', {
+          hostId,
+          scanPath: scanPath.trim() || null,
+        });
+        setDiskOverview(res);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedHostId, activeTab, scanPath]);
+
+  useEffect(() => {
+    if (selectedHostId) {
+      void loadCurrentTab();
+    }
+  }, [selectedHostId, activeTab, loadCurrentTab]);
+
+  const handleKillConfirm = useCallback(async () => {
+    if (!killConfirm || !selectedHostId) return;
+    setKillBusy(true);
+    try {
+      await invoke('server_ops_kill_pid', {
+        hostId: Number(selectedHostId),
+        pid: killConfirm.pid,
+        force: killConfirm.force,
+      });
+      setKillConfirm(null);
+      await loadCurrentTab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setKillConfirm(null);
+    } finally {
+      setKillBusy(false);
+    }
+  }, [killConfirm, selectedHostId, loadCurrentTab]);
+
+  const handleSystemdAction = useCallback(
+    async (unit: string, action: 'start' | 'stop' | 'restart' | 'reload') => {
+      if (!selectedHostId) return;
+      setLoading(true);
+      setError(null);
+      try {
+        await invoke('server_ops_systemd_action', {
+          hostId: Number(selectedHostId),
+          unit,
+          action,
+        });
+        await loadCurrentTab();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      }
+    },
+    [selectedHostId, loadCurrentTab],
+  );
+
+  const handleViewJournal = useCallback(
+    async (unit: string) => {
+      if (!selectedHostId) return;
+      setJournalUnit(unit);
+      setJournalLoading(true);
+      try {
+        const logs = await invoke<string>('server_ops_journal_tail', {
+          hostId: Number(selectedHostId),
+          unit,
+          lines: 200,
+        });
+        setJournalText(logs);
+      } catch (err) {
+        setJournalText(err instanceof Error ? err.message : String(err));
+      } finally {
+        setJournalLoading(false);
+      }
+    },
+    [selectedHostId],
+  );
+
+  const filteredPorts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return ports;
+    return ports.filter(
+      (p) =>
+        p.localAddr.toLowerCase().includes(q) ||
+        p.process.toLowerCase().includes(q) ||
+        String(p.pid ?? '').includes(q),
+    );
+  }, [ports, searchQuery]);
+
+  const filteredProcesses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return processes;
+    return processes.filter(
+      (p) =>
+        p.command.toLowerCase().includes(q) ||
+        p.user.toLowerCase().includes(q) ||
+        String(p.pid).includes(q),
+    );
+  }, [processes, searchQuery]);
+
+  const filteredUnits = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return units;
+    return units.filter(
+      (u) =>
+        u.unit.toLowerCase().includes(q) ||
+        u.description.toLowerCase().includes(q) ||
+        u.active.toLowerCase().includes(q),
+    );
+  }, [units, searchQuery]);
+
+  return (
+    <section className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
+      {/* 顶部栏：主机选择 + Tab + 刷新 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Server className="size-4 text-foreground-subtle" />
+            <div className="w-56">
+              <SelectMenu
+                value={selectedHostId}
+                options={hostOptions}
+                placeholder={t('remotePicker.selectHost')}
+                onChange={(val) => setSelectedHostId(val)}
+              />
+            </div>
+          </div>
+
+          <div className="h-4 w-px bg-border/60" />
+
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'ports', label: t('serverOps.tabPorts'), icon: Network },
+                { id: 'systemd', label: t('serverOps.tabSystemd'), icon: Activity },
+                { id: 'disk', label: t('serverOps.tabDisk'), icon: HardDrive },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-ui-xs font-medium transition-colors select-none',
+                    active
+                      ? 'bg-selected text-foreground shadow-xs'
+                      : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
+                  )}
+                >
+                  <Icon className="size-3.5 text-accent" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="relative w-48">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-foreground-subtlest" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t('serverOps.filterPlaceholder')}
+              className="h-7 w-full rounded-md border border-border/70 bg-background pr-6 pl-8 text-ui-xs outline-none focus:border-accent"
+            />
+          </div>
+
+          <ControlHintTooltip title={t('serverOps.refresh')} side="bottom" align="end">
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="outline"
+              disabled={loading || !selectedHostId}
+              onClick={() => void loadCurrentTab()}
+              aria-label={t('serverOps.refresh')}
+              className="size-7"
+            >
+              <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+            </Button>
+          </ControlHintTooltip>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-terminal-red/30 bg-terminal-red/10 px-3 py-1.5 text-ui-xs text-terminal-red">
+          <div className="flex items-center gap-1.5 truncate">
+            <AlertCircle className="size-3.5 shrink-0" />
+            <span className="truncate">{error}</span>
+          </div>
+          <button type="button" onClick={() => setError(null)}>
+            <X className="size-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {/* 主体内容 */}
+      {!selectedHostId ? (
+        <div className="flex flex-1 items-center justify-center text-ui-sm text-foreground-subtle">
+          {t('remotePicker.noHosts')}
+        </div>
+      ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col p-4">
+          {loading ? (
+            <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/60 backdrop-blur-[1px]">
+              <Spinner className="size-5" />
+            </div>
+          ) : null}
+
+          {activeTab === 'ports' ? (
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-2">
+              {/* 监听端口 */}
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                <div className="flex items-center justify-between border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs font-semibold text-foreground">
+                  <span>
+                    {t('serverOps.listeningPorts')} ({filteredPorts.length})
+                  </span>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto p-2">
+                  <table className="w-full text-left font-mono text-ui-xs">
+                    <thead className="text-[11px] text-foreground-subtlest">
+                      <tr>
+                        <th className="pb-1.5 pr-2">Proto</th>
+                        <th className="pb-1.5 pr-2">Local</th>
+                        <th className="pb-1.5 pr-2">PID / Process</th>
+                        <th className="pb-1.5 text-right">{t('serverOps.action')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/40">
+                      {filteredPorts.map((p, idx) => (
+                        <tr key={`${p.proto}-${p.localAddr}-${idx}`} className="hover:bg-hover/50">
+                          <td className="py-1.5 pr-2 text-accent">{p.proto}</td>
+                          <td className="py-1.5 pr-2 text-foreground">{p.localAddr}</td>
+                          <td className="py-1.5 pr-2 text-foreground-subtle">
+                            {p.pid ? `${p.pid} (${p.process})` : '-'}
+                          </td>
+                          <td className="py-1.5 text-right">
+                            {p.pid ? (
+                              <ControlHintTooltip title={t('serverOps.killProcess')} side="left">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    setKillConfirm({
+                                      pid: p.pid!,
+                                      label: `${p.process} (PID ${p.pid})`,
+                                      force: true,
+                                    })
+                                  }
+                                  className="size-6 text-terminal-red hover:bg-terminal-red/15"
+                                >
+                                  <Skull className="size-3.5" />
+                                </Button>
+                              </ControlHintTooltip>
+                            ) : null}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Top 进程 */}
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                <div className="flex items-center justify-between border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs font-semibold text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Cpu className="size-3.5 text-accent" />
+                    <span>
+                      {t('serverOps.topProcesses')} ({filteredProcesses.length})
+                    </span>
+                  </span>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto p-2">
+                  <table className="w-full text-left font-mono text-ui-xs">
+                    <thead className="text-[11px] text-foreground-subtlest">
+                      <tr>
+                        <th className="pb-1.5 pr-2">PID</th>
+                        <th className="pb-1.5 pr-2">CPU%</th>
+                        <th className="pb-1.5 pr-2">MEM%</th>
+                        <th className="pb-1.5 pr-2">Command</th>
+                        <th className="pb-1.5 text-right">{t('serverOps.action')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/40">
+                      {filteredProcesses.map((proc) => (
+                        <tr key={proc.pid} className="hover:bg-hover/50">
+                          <td className="py-1.5 pr-2 text-foreground-subtle">{proc.pid}</td>
+                          <td className="py-1.5 pr-2 text-warning">{proc.cpu}</td>
+                          <td className="py-1.5 pr-2 text-terminal-blue">{proc.mem}</td>
+                          <td className="max-w-[220px] truncate py-1.5 pr-2 text-foreground">
+                            {proc.command}
+                          </td>
+                          <td className="py-1.5 text-right">
+                            <ControlHintTooltip title={t('serverOps.killProcess')} side="left">
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                onClick={() =>
+                                  setKillConfirm({
+                                    pid: proc.pid,
+                                    label: `${proc.command.slice(0, 40)} (PID ${proc.pid})`,
+                                    force: true,
+                                  })
+                                }
+                                className="size-6 text-terminal-red hover:bg-terminal-red/15"
+                              >
+                                <Skull className="size-3.5" />
+                              </Button>
+                            </ControlHintTooltip>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          ) : activeTab === 'systemd' ? (
+            <div className="flex min-h-0 flex-1 gap-3">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                <div className="min-h-0 flex-1 overflow-auto p-2">
+                  <table className="w-full text-left text-ui-xs">
+                    <thead className="text-[11px] text-foreground-subtlest">
+                      <tr>
+                        <th className="pb-1.5 pr-2">Unit</th>
+                        <th className="pb-1.5 pr-2">State</th>
+                        <th className="pb-1.5 pr-2">Description</th>
+                        <th className="pb-1.5 text-right">{t('serverOps.action')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/40">
+                      {filteredUnits.map((u) => (
+                        <tr key={u.unit} className="hover:bg-hover/50">
+                          <td className="py-1.5 pr-2 font-mono text-foreground">{u.unit}</td>
+                          <td className="py-1.5 pr-2">
+                            <span
+                              className={cn(
+                                'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                                u.active === 'active'
+                                  ? 'bg-terminal-green/15 text-terminal-green'
+                                  : u.active === 'failed'
+                                    ? 'bg-terminal-red/15 text-terminal-red'
+                                    : 'bg-surface text-foreground-subtle',
+                              )}
+                            >
+                              {u.active}/{u.sub}
+                            </span>
+                          </td>
+                          <td className="max-w-[260px] truncate py-1.5 pr-2 text-foreground-subtle">
+                            {u.description}
+                          </td>
+                          <td className="py-1.5 text-right">
+                            <div className="inline-flex items-center gap-0.5">
+                              <ControlHintTooltip title="Start" side="top">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  onClick={() => void handleSystemdAction(u.unit, 'start')}
+                                  className="size-6 text-terminal-green"
+                                >
+                                  <Play className="size-3" />
+                                </Button>
+                              </ControlHintTooltip>
+                              <ControlHintTooltip title="Restart" side="top">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  onClick={() => void handleSystemdAction(u.unit, 'restart')}
+                                  className="size-6 text-terminal-blue"
+                                >
+                                  <RotateCw className="size-3" />
+                                </Button>
+                              </ControlHintTooltip>
+                              <ControlHintTooltip title="Stop" side="top">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  onClick={() => void handleSystemdAction(u.unit, 'stop')}
+                                  className="size-6 text-terminal-red"
+                                >
+                                  <Square className="size-3" />
+                                </Button>
+                              </ControlHintTooltip>
+                              <ControlHintTooltip title="journalctl" side="top">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  onClick={() => void handleViewJournal(u.unit)}
+                                  className="size-6 text-foreground-subtle"
+                                >
+                                  <FileText className="size-3" />
+                                </Button>
+                              </ControlHintTooltip>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {journalUnit ? (
+                <div className="flex w-[420px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                  <div className="flex items-center justify-between border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs">
+                    <span className="truncate font-mono font-semibold text-foreground">
+                      journalctl: {journalUnit}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        onClick={() => void handleViewJournal(journalUnit)}
+                        className="size-6"
+                      >
+                        <RefreshCw className={cn('size-3', journalLoading && 'animate-spin')} />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        onClick={() => setJournalUnit(null)}
+                        className="size-6"
+                      >
+                        <X className="size-3" />
+                      </Button>
+                    </div>
+                  </div>
+                  <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                    {journalText}
+                  </pre>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+              {/* 挂载点空间与 inode */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {(diskOverview?.mounts ?? []).map((m) => (
+                  <div
+                    key={`${m.filesystem}-${m.mountedOn}`}
+                    className="flex flex-col gap-2 rounded-xl border border-border/70 bg-surface/40 p-3"
+                  >
+                    <div className="flex items-center justify-between text-ui-xs">
+                      <span className="truncate font-mono font-semibold text-foreground">
+                        {m.mountedOn}
+                      </span>
+                      <span
+                        className={cn(
+                          'font-mono font-semibold',
+                          m.usePercent >= 85 ? 'text-terminal-red' : 'text-terminal-green',
+                        )}
+                      >
+                        {m.usePercent}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+                      <div
+                        className={cn(
+                          'h-full rounded-full',
+                          m.usePercent >= 85 ? 'bg-terminal-red' : 'bg-accent',
+                        )}
+                        style={{ width: `${Math.min(100, m.usePercent)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between font-mono text-[11px] text-foreground-subtle">
+                      <span>
+                        {m.used} / {m.size} (Avail {m.avail})
+                      </span>
+                      {m.inodePercent !== null ? (
+                        <span className={m.inodePercent >= 85 ? 'text-terminal-red' : undefined}>
+                          Inode {m.inodePercent}%
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* 大目录扫描 */}
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                <div className="flex items-center gap-2 border-b border-border/60 bg-surface/70 px-3 py-2">
+                  <span className="text-ui-xs font-semibold text-foreground">
+                    {t('serverOps.dirTopTitle')}
+                  </span>
+                  <input
+                    type="text"
+                    value={scanPath}
+                    onChange={(e) => setScanPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void loadCurrentTab();
+                    }}
+                    className="h-7 w-56 rounded-md border border-border/70 bg-background px-2 font-mono text-ui-xs outline-none focus:border-accent"
+                  />
+                  <Button type="button" size="xs" variant="outline" onClick={() => void loadCurrentTab()}>
+                    {t('serverOps.scanDir')}
+                  </Button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto p-3">
+                  <div className="flex flex-col gap-1 font-mono text-ui-xs">
+                    {(diskOverview?.topDirs ?? []).map((d) => (
+                      <div
+                        key={d.path}
+                        className="flex items-center justify-between rounded px-2 py-1 hover:bg-hover/50"
+                      >
+                        <span className="truncate text-foreground">{d.path}</span>
+                        <span className="shrink-0 font-semibold text-warning">{d.size}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={killConfirm !== null}
+        title={t('serverOps.killConfirmTitle')}
+        description={t('serverOps.killConfirmDesc')}
+        detail={killConfirm?.label}
+        confirmLabel={t('serverOps.killBtn')}
+        busy={killBusy}
+        onConfirm={() => void handleKillConfirm()}
+        onCancel={() => setKillConfirm(null)}
+      />
+    </section>
+  );
+});

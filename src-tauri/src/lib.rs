@@ -49,6 +49,8 @@ pub mod webhook;
 pub mod local_diff;
 /// 通用压缩包（ZIP/JAR/WAR/TAR/TAR.GZ）内部文件编辑与写回
 pub mod archive_editor;
+/// 主机快捷运维面板（端口/进程/Systemd/磁盘）
+pub mod server_ops;
 
 #[tauri::command]
 fn is_apple_silicon() -> bool {
@@ -300,6 +302,13 @@ pub fn run() {
 	            archive_editor::archive_editor_prepare_remote_cache,
 	            archive_editor::archive_editor_cleanup_remote_cache,
 	            cert::probe_remote_ssl_cert,
+	            server_ops::server_ops_ports,
+	            server_ops::server_ops_processes,
+	            server_ops::server_ops_kill_pid,
+	            server_ops::server_ops_systemd_list,
+	            server_ops::server_ops_systemd_action,
+	            server_ops::server_ops_journal_tail,
+	            server_ops::server_ops_disk_overview,
 	        ])
         .on_menu_event(|app, event| {
             use tauri::Emitter;
