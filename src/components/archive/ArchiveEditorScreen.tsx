@@ -1042,7 +1042,7 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
       {overview ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface/50 px-3 py-2">
           <div className="flex min-w-0 items-center gap-2 text-ui-xs">
-            <span className="rounded bg-accent/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-accent">
+            <span className="rounded bg-terminal-blue/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-terminal-blue">
               {overview.format}
             </span>
             {session.source.kind === 'sftp' ? (
@@ -1173,7 +1173,7 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
       {transferPhase ? (
         <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-ui-xs">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            <Spinner className="size-3.5 shrink-0 text-accent" />
+            <Spinner className="size-3.5 shrink-0 text-terminal-blue" />
             <span className="shrink-0 font-medium text-foreground">
               {transferPhase === 'download'
                 ? t('archiveEditor.downloadingRemote')
@@ -1640,7 +1640,7 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
                       {session.source.kind === 'sftp' ? (
                         <Server className="size-3.5 shrink-0 text-terminal-blue" />
                       ) : (
-                        <PackageOpen className="size-3.5 shrink-0 text-accent" />
+                        <PackageOpen className="size-3.5 shrink-0 text-terminal-blue" />
                       )}
                       {session.format ? (
                         <span className="shrink-0 rounded bg-surface/80 px-1 text-[10px] font-mono uppercase text-foreground-subtlest">

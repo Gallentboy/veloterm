@@ -376,7 +376,7 @@ const TimeCronPanel = memo(function TimeCronPanel() {
       <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-surface/40 p-4">
         <div className="flex items-center justify-between">
           <span className="text-ui-sm font-semibold text-foreground">{t('devTools.timestampTitle')}</span>
-          <span className="font-mono text-ui-xs text-accent">
+          <span className="font-mono text-ui-xs text-terminal-blue">
             {Math.floor(nowMs / 1000)}s / {nowMs}ms
           </span>
         </div>
@@ -577,7 +577,7 @@ export const DevToolsScreen = memo(function DevToolsScreen() {
                   : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
               )}
             >
-              <Icon className="size-3.5 text-accent" />
+              <Icon className={cn('size-3.5', active ? 'text-terminal-blue' : 'text-foreground-subtle')} />
               <span>{tab.label}</span>
             </button>
           );

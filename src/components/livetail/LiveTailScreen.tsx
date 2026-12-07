@@ -67,7 +67,7 @@ const HOST_BADGE_COLORS = [
   'bg-terminal-blue/15 text-terminal-blue border-terminal-blue/30',
   'bg-terminal-green/15 text-terminal-green border-terminal-green/30',
   'bg-warning/15 text-warning border-warning/30',
-  'bg-accent/15 text-accent border-accent/30',
+  'bg-primary/15 text-primary border-primary/30',
   'bg-terminal-red/15 text-terminal-red border-terminal-red/30',
 ];
 
@@ -516,7 +516,7 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
                 className={cn(
                   'absolute right-1 rounded p-0.5 transition-colors',
                   useRegexFilter
-                    ? 'bg-accent/20 text-accent'
+                    ? 'bg-terminal-blue/15 text-terminal-blue'
                     : 'text-foreground-subtlest hover:text-foreground',
                 )}
               >

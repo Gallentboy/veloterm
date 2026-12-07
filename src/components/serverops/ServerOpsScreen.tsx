@@ -377,7 +377,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                       : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
                   )}
                 >
-                  <Icon className="size-3.5 text-accent" />
+                  <Icon className={cn('size-3.5', active ? 'text-terminal-blue' : 'text-foreground-subtle')} />
                   <span>{tab.label}</span>
                 </button>
               );
@@ -460,7 +460,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                     <tbody className="divide-y divide-border/40">
                       {filteredPorts.map((p, idx) => (
                         <tr key={`${p.proto}-${p.localAddr}-${idx}`} className="hover:bg-hover/50">
-                          <td className="py-1.5 pr-2 text-accent">{p.proto}</td>
+                          <td className="py-1.5 pr-2 text-terminal-blue">{p.proto}</td>
                           <td className="py-1.5 pr-2 text-foreground">{p.localAddr}</td>
                           <td className="py-1.5 pr-2 text-foreground-subtle">
                             {p.pid ? `${p.pid} (${p.process})` : '-'}
@@ -497,7 +497,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
               <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
                 <div className="flex items-center justify-between border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs font-semibold text-foreground">
                   <span className="inline-flex items-center gap-1.5">
-                    <Cpu className="size-3.5 text-accent" />
+                    <Cpu className="size-3.5 text-terminal-blue" />
                     <span>
                       {t('serverOps.topProcesses')} ({filteredProcesses.length})
                     </span>
@@ -789,7 +789,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                                       size="icon-xs"
                                       variant="ghost"
                                       onClick={() => handleEnterContainerShell(c)}
-                                      className="size-6 text-accent"
+                                      className="size-6 text-terminal-blue"
                                     >
                                       <Terminal className="size-3" />
                                     </Button>

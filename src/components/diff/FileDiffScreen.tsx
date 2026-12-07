@@ -718,7 +718,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
               size="xs"
               variant="outline"
               onClick={() => updatePrefs((p) => ({ ...p, mode: 'json' }))}
-              className="h-7 gap-1 border-accent/40 text-ui-xs text-accent hover:bg-accent/10"
+              className="h-7 gap-1 border-terminal-blue/40 text-ui-xs text-terminal-blue hover:bg-terminal-blue/10"
             >
               <Braces className="size-3" />
               <span>{t('fileDiff.switchToJsonHint')}</span>
@@ -931,7 +931,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
 
             <div className="flex shrink-0 items-center gap-2 text-ui-xs text-foreground-subtle">
               {semanticIgnoredSummary ? (
-                <span className="rounded-md bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
+                <span className="rounded-md bg-terminal-blue/10 px-2 py-0.5 text-[11px] text-terminal-blue">
                   {semanticIgnoredSummary}
                 </span>
               ) : null}

@@ -492,7 +492,7 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
               <div className="flex flex-col gap-1 font-mono text-ui-xs">
                 {response.headers.map((h, idx) => (
                   <div key={`${h.key}-${idx}`} className="flex gap-2 border-b border-border/30 py-1">
-                    <span className="w-48 shrink-0 font-semibold text-accent">{h.key}</span>
+                    <span className="w-48 shrink-0 font-semibold text-terminal-blue">{h.key}</span>
                     <span className="min-w-0 flex-1 text-foreground-subtle break-all">
                       {h.value}
                     </span>
