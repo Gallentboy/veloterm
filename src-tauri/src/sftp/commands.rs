@@ -1661,6 +1661,56 @@ pub async fn sftp_remove_tree(
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFileStat {
+    pub size: u64,
+    pub modified_at: i64,
+}
+
+/// 获取远程文件大小与修改时间（用于远程包编辑冲突检测）。
+#[tauri::command]
+pub async fn sftp_stat_file(
+    session_id: String,
+    remote_path: String,
+    state: State<'_, SftpState>,
+) -> Result<RemoteFileStat, String> {
+    let client = get_or_connect_sftp(&state, &session_id).await?;
+    let meta = client
+        .metadata(&remote_path)
+        .await
+        .map_err(|e| format!("Failed to stat '{remote_path}': {}", sftp_error_message(e)))?;
+    Ok(RemoteFileStat {
+        size: meta.size.unwrap_or(0),
+        modified_at: meta.mtime.map(|m| m as i64).unwrap_or(0),
+    })
+}
+
+/// 在远端流式复制生成 `<remote_path>.bak` 备份文件。
+#[tauri::command]
+pub async fn sftp_backup_remote_file(
+    session_id: String,
+    remote_path: String,
+    state: State<'_, SftpState>,
+) -> Result<String, String> {
+    let client = get_or_connect_sftp(&state, &session_id).await?;
+    let bak_path = format!("{remote_path}.bak");
+    let mut src = client
+        .open(&remote_path)
+        .await
+        .map_err(|e| format!("Failed to open '{remote_path}': {}", sftp_error_message(e)))?;
+    let mut dst = client
+        .create(&bak_path)
+        .await
+        .map_err(|e| format!("Failed to create '{bak_path}': {}", sftp_error_message(e)))?;
+    tokio::io::copy(&mut src, &mut dst)
+        .await
+        .map_err(|e| format!("Failed to copy backup '{bak_path}': {e}"))?;
+    use tokio::io::AsyncWriteExt;
+    let _ = dst.shutdown().await;
+    Ok(bak_path)
+}
+
 #[cfg(test)]
 mod tree_tests {
     use super::*;

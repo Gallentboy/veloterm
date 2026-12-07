@@ -16,20 +16,31 @@ import {
   RotateCcw,
   Save,
   Search,
+  Server,
   Trash2,
   X,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { RemoteFilePickerModal, type RemoteFilePickedResult } from '@/components/common/RemoteFilePickerModal';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { MonacoDocumentCard } from '@/components/editor/MonacoDocumentCard';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Spinner } from '@/components/ui/spinner';
 import { resolveLanguageIdWithContent } from '@/editor/languageMap';
 import type { EditorFileDescriptor } from '@/editor/types';
+import { useHostsStore } from '@/hosts/HostsProvider';
 import { useDropTarget } from '@/hooks/useDropTarget';
 import { cn } from '@/lib/utils';
+import {
+  connectSftp,
+  downloadRemoteFile,
+  uploadLocalFile,
+  type TransferHandle,
+  type TransferProgress,
+} from '@/services/sftpService';
 
 export interface ArchiveEntryNode {
   path: string;
@@ -77,10 +88,23 @@ interface PendingReplaceInfo {
   localName: string;
 }
 
+interface RemoteFileStat {
+  size: number;
+  modifiedAt: number;
+}
+
+type ArchiveSessionSource =
+  | { kind: 'local' }
+  | { kind: 'sftp'; hostId: number; hostName: string; remotePath: string };
+
 interface ArchiveSessionDescriptor {
   id: number;
+  /** 本地路径或 sftp://hostId:remotePath 唯一键 */
+  sessionKey: string;
   filePath: string;
   fileName: string;
+  source: ArchiveSessionSource;
+  localCachePath?: string;
   format?: string;
   readOnly?: boolean;
   dirtyCount: number;
@@ -451,7 +475,12 @@ interface ArchiveSessionViewProps {
   isActive: boolean;
   onSessionMetaUpdate: (
     sessionId: number,
-    patch: Partial<Pick<ArchiveSessionDescriptor, 'format' | 'readOnly' | 'dirtyCount' | 'fileName'>>,
+    patch: Partial<
+      Pick<
+        ArchiveSessionDescriptor,
+        'format' | 'readOnly' | 'dirtyCount' | 'fileName' | 'localCachePath'
+      >
+    >,
   ) => void;
 }
 
@@ -466,6 +495,14 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
   const [applying, setApplying] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
+
+  // SFTP 远程会话专用状态：本地缓存路径、基准 stat、传输进度、取消句柄、冲突确认弹窗
+  const localCachePathRef = useRef<string | null>(session.localCachePath ?? null);
+  const baselineStatRef = useRef<RemoteFileStat | null>(null);
+  const transferHandleRef = useRef<TransferHandle | null>(null);
+  const [transferPhase, setTransferPhase] = useState<'download' | 'upload' | null>(null);
+  const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null);
+  const [conflictConfirmOpen, setConflictConfirmOpen] = useState(false);
 
   // 备份 .bak 开关：默认不勾选
   const [backupBak, setBackupBak] = useState(false);
@@ -493,9 +530,49 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
       setBannerError(null);
       if (resetPending) setBannerSuccess(null);
       setNonTextNotice(null);
+
+      let targetLocalPath = session.filePath;
+      let preparedCachePath: string | null = null;
+
       try {
+        if (session.source.kind === 'sftp') {
+          const { hostId, remotePath } = session.source;
+          const sftpSid = String(hostId);
+          await connectSftp(sftpSid, hostId);
+          baselineStatRef.current = await invoke<RemoteFileStat>('sftp_stat_file', {
+            sessionId: sftpSid,
+            remotePath,
+          });
+
+          if (localCachePathRef.current) {
+            await invoke('archive_editor_cleanup_remote_cache', {
+              localPath: localCachePathRef.current,
+            }).catch(() => undefined);
+          }
+
+          preparedCachePath = await invoke<string>('archive_editor_prepare_remote_cache', {
+            fileName: session.fileName,
+          });
+          localCachePathRef.current = preparedCachePath;
+          onSessionMetaUpdate(session.id, { localCachePath: preparedCachePath });
+
+          setTransferPhase('download');
+          setTransferProgress(null);
+          const handle = await downloadRemoteFile(
+            sftpSid,
+            remotePath,
+            preparedCachePath,
+            (prog) => setTransferProgress(prog),
+          );
+          transferHandleRef.current = handle;
+          await handle.done;
+          transferHandleRef.current = null;
+          setTransferPhase(null);
+          targetLocalPath = preparedCachePath;
+        }
+
         const res = await invoke<ArchiveOverview>('archive_editor_open', {
-          path: session.filePath,
+          path: targetLocalPath,
         });
         setOverview(res);
         onSessionMetaUpdate(session.id, {
@@ -517,12 +594,20 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
           setExpandedDirs(firstDirs);
         }
       } catch (err) {
+        transferHandleRef.current = null;
+        setTransferPhase(null);
+        if (preparedCachePath) {
+          void invoke('archive_editor_cleanup_remote_cache', {
+            localPath: preparedCachePath,
+          }).catch(() => undefined);
+          localCachePathRef.current = null;
+        }
         setBannerError(err instanceof Error ? err.message : String(err));
       } finally {
         setLoadingArchive(false);
       }
     },
-    [session.filePath, session.id, onSessionMetaUpdate],
+    [session.filePath, session.fileName, session.id, session.source, onSessionMetaUpdate],
   );
 
   useEffect(() => {
@@ -779,49 +864,117 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
     [activeTabPath],
   );
 
-  const handleApplyChanges = useCallback(async () => {
-    if (!overview || pendingChangeCount === 0) return;
-    setApplying(true);
-    setBannerError(null);
-    setBannerSuccess(null);
-    try {
-      const result = await invoke<ArchiveApplyResult>('archive_editor_apply_changes', {
-        changes: {
-          archivePath: overview.filePath,
-          backupBak,
-          deletedPaths: Array.from(deletedPaths),
-          editedTexts: Array.from(editedTexts.entries()).map(([path, content]) => ({
-            path,
-            content,
+  const executeApplyChanges = useCallback(
+    async (forceOverwriteRemote: boolean) => {
+      if (!overview || pendingChangeCount === 0) return;
+      setApplying(true);
+      setBannerError(null);
+      setBannerSuccess(null);
+      try {
+        // SFTP 会话：先做远端 mtime/size 冲突检测，避免无感知覆盖他人修改
+        if (session.source.kind === 'sftp' && !forceOverwriteRemote) {
+          const { hostId, remotePath } = session.source;
+          const sftpSid = String(hostId);
+          const currentStat = await invoke<RemoteFileStat>('sftp_stat_file', {
+            sessionId: sftpSid,
+            remotePath,
+          });
+          const baseline = baselineStatRef.current;
+          if (
+            baseline &&
+            (currentStat.modifiedAt !== baseline.modifiedAt || currentStat.size !== baseline.size)
+          ) {
+            setApplying(false);
+            setConflictConfirmOpen(true);
+            return;
+          }
+        }
+
+        const result = await invoke<ArchiveApplyResult>('archive_editor_apply_changes', {
+          changes: {
+            archivePath: overview.filePath,
+            backupBak: session.source.kind === 'local' ? backupBak : false,
+            deletedPaths: Array.from(deletedPaths),
+            editedTexts: Array.from(editedTexts.entries()).map(([path, content]) => ({
+              path,
+              content,
+            })),
+            replacedFiles: Array.from(replacedFiles.entries()).map(([entryPath, info]) => ({
+              entryPath,
+              localFilePath: info.localPath,
+            })),
+          },
+        });
+
+        let remoteBackupPath: string | null = null;
+        if (session.source.kind === 'sftp') {
+          const { hostId, remotePath } = session.source;
+          const sftpSid = String(hostId);
+          if (backupBak) {
+            remoteBackupPath = await invoke<string>('sftp_backup_remote_file', {
+              sessionId: sftpSid,
+              remotePath,
+            });
+          }
+          setTransferPhase('upload');
+          setTransferProgress(null);
+          const handle = await uploadLocalFile(
+            sftpSid,
+            overview.filePath,
+            remotePath,
+            (prog) => setTransferProgress(prog),
+          );
+          transferHandleRef.current = handle;
+          await handle.done;
+          transferHandleRef.current = null;
+          setTransferPhase(null);
+          baselineStatRef.current = await invoke<RemoteFileStat>('sftp_stat_file', {
+            sessionId: sftpSid,
+            remotePath,
+          }).catch(() => baselineStatRef.current);
+        }
+
+        setOverview(result.overview);
+        setDeletedPaths(new Set());
+        setEditedTexts(new Map());
+        setReplacedFiles(new Map());
+        setOpenTabs((prev) =>
+          prev.map((tab) => ({
+            ...tab,
+            originalContent: tab.currentContent,
+            isNew: false,
           })),
-          replacedFiles: Array.from(replacedFiles.entries()).map(([entryPath, info]) => ({
-            entryPath,
-            localFilePath: info.localPath,
-          })),
-        },
-      });
-      setOverview(result.overview);
-      setDeletedPaths(new Set());
-      setEditedTexts(new Map());
-      setReplacedFiles(new Map());
-      setOpenTabs((prev) =>
-        prev.map((tab) => ({
-          ...tab,
-          originalContent: tab.currentContent,
-          isNew: false,
-        })),
-      );
-      setBannerSuccess(
-        result.backupPath
-          ? t('archiveEditor.savedWithBackup', { backup: result.backupPath })
-          : t('archiveEditor.savedSuccess'),
-      );
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setApplying(false);
-    }
-  }, [overview, pendingChangeCount, backupBak, deletedPaths, editedTexts, replacedFiles, t]);
+        );
+        const finalBackup = remoteBackupPath ?? result.backupPath;
+        setBannerSuccess(
+          finalBackup
+            ? t('archiveEditor.savedWithBackup', { backup: finalBackup })
+            : t('archiveEditor.savedSuccess'),
+        );
+      } catch (err) {
+        transferHandleRef.current = null;
+        setTransferPhase(null);
+        setBannerError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setApplying(false);
+      }
+    },
+    [
+      overview,
+      pendingChangeCount,
+      session.source,
+      backupBak,
+      deletedPaths,
+      editedTexts,
+      replacedFiles,
+      t,
+    ],
+  );
+
+  const handleApplyChanges = useCallback(
+    () => executeApplyChanges(false),
+    [executeApplyChanges],
+  );
 
   const handleDiscardAll = useCallback(() => {
     setDeletedPaths(new Set());
@@ -892,9 +1045,15 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
             <span className="rounded bg-accent/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-accent">
               {overview.format}
             </span>
-            <ControlHintTooltip title={overview.filePath} side="bottom" delayMs={300}>
+            {session.source.kind === 'sftp' ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-terminal-blue/12 px-1.5 py-0.5 text-[10px] font-medium text-terminal-blue">
+                <Server className="size-3" />
+                <span>{session.source.hostName}</span>
+              </span>
+            ) : null}
+            <ControlHintTooltip title={session.filePath} side="bottom" delayMs={300}>
               <span className="truncate font-mono text-foreground-subtle">
-                {overview.filePath}
+                {session.filePath}
               </span>
             </ControlHintTooltip>
             <span className="shrink-0 text-foreground-subtlest">
@@ -1011,10 +1170,50 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
         </div>
       ) : null}
 
+      {transferPhase ? (
+        <div className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-ui-xs">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <Spinner className="size-3.5 shrink-0 text-accent" />
+            <span className="shrink-0 font-medium text-foreground">
+              {transferPhase === 'download'
+                ? t('archiveEditor.downloadingRemote')
+                : t('archiveEditor.uploadingRemote')}
+            </span>
+            <div className="h-1.5 min-w-[120px] flex-1 overflow-hidden rounded-full bg-surface">
+              <div
+                className="h-full rounded-full bg-accent transition-[width] duration-150"
+                style={{ width: `${Math.min(100, Math.round(transferProgress?.percent ?? 0))}%` }}
+              />
+            </div>
+            <span className="shrink-0 font-mono text-foreground-subtle">
+              {Math.round(transferProgress?.percent ?? 0)}%
+              {transferProgress
+                ? ` · ${transferProgress.transferred} / ${transferProgress.total}`
+                : ''}
+            </span>
+          </div>
+          {transferHandleRef.current ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => transferHandleRef.current?.cancel()}
+              className="h-6 px-2 text-ui-xs"
+            >
+              {t('common.cancel')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       {loadingArchive && !overview ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-ui-sm text-foreground-subtle">
           <Spinner className="size-4" />
-          <span>{t('archiveEditor.loadingArchive')}</span>
+          <span>
+            {session.source.kind === 'sftp'
+              ? t('archiveEditor.downloadingRemote')
+              : t('archiveEditor.loadingArchive')}
+          </span>
         </div>
       ) : overview ? (
         <div className="flex min-h-0 flex-1 gap-3">
@@ -1229,6 +1428,19 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
           </div>
         </div>
       ) : null}
+
+      <ConfirmDialog
+        open={conflictConfirmOpen}
+        title={t('archiveEditor.remoteConflictTitle')}
+        description={t('archiveEditor.remoteConflictDesc')}
+        detail={session.filePath}
+        confirmLabel={t('archiveEditor.forceOverwrite')}
+        onConfirm={() => {
+          setConflictConfirmOpen(false);
+          void executeApplyChanges(true);
+        }}
+        onCancel={() => setConflictConfirmOpen(false)}
+      />
     </div>
   );
 });
@@ -1251,9 +1463,14 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
     cachedActiveSessionId = activeSessionId;
   }, [activeSessionId]);
 
+  const { hosts } = useHostsStore();
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
+  const [remotePickerOpen, setRemotePickerOpen] = useState(false);
+
   const openOrActivateArchive = useCallback((filePath: string) => {
     setSessions((prev) => {
-      const existing = prev.find((s) => s.filePath === filePath);
+      const existing = prev.find((s) => s.sessionKey === filePath);
       if (existing) {
         setActiveSessionId(existing.id);
         return prev;
@@ -1261,9 +1478,71 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
       const fileName = filePath.split(/[\\/]/).pop() || filePath;
       const id = nextArchiveSessionId++;
       setActiveSessionId(id);
-      return [...prev, { id, filePath, fileName, dirtyCount: 0 }];
+      return [
+        ...prev,
+        {
+          id,
+          sessionKey: filePath,
+          filePath,
+          fileName,
+          source: { kind: 'local' },
+          dirtyCount: 0,
+        },
+      ];
     });
   }, []);
+
+  const openOrActivateRemoteArchive = useCallback(
+    (params: { hostId: number; hostName?: string; remotePath: string; fileName: string }) => {
+      const sessionKey = `sftp://${params.hostId}:${params.remotePath}`;
+      const resolvedHostName =
+        params.hostName ||
+        hostsRef.current.find((h) => h.id === params.hostId)?.name ||
+        String(params.hostId);
+      setSessions((prev) => {
+        const existing = prev.find((s) => s.sessionKey === sessionKey);
+        if (existing) {
+          setActiveSessionId(existing.id);
+          return prev;
+        }
+        const id = nextArchiveSessionId++;
+        setActiveSessionId(id);
+        return [
+          ...prev,
+          {
+            id,
+            sessionKey,
+            filePath: params.remotePath,
+            fileName: params.fileName,
+            source: {
+              kind: 'sftp',
+              hostId: params.hostId,
+              hostName: resolvedHostName,
+              remotePath: params.remotePath,
+            },
+            dirtyCount: 0,
+          },
+        ];
+      });
+    },
+    [],
+  );
+
+  // 监听来自 SFTP 右键「在包编辑中打开」的自定义事件
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ hostId: number; remotePath: string; fileName: string }>
+      ).detail;
+      if (detail && typeof detail.hostId === 'number' && detail.remotePath) {
+        openOrActivateRemoteArchive(detail);
+      }
+    };
+    window.addEventListener('veloterm:open-archive-remote', handler);
+    return () => {
+      window.removeEventListener('veloterm:open-archive-remote', handler);
+    };
+  }, [openOrActivateRemoteArchive]);
 
   const handlePickArchive = useCallback(async () => {
     try {
@@ -1279,6 +1558,12 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
   const handleCloseSession = useCallback(
     (sessionId: number) => {
       setSessions((prev) => {
+        const target = prev.find((s) => s.id === sessionId);
+        if (target?.source.kind === 'sftp' && target.localCachePath) {
+          void invoke('archive_editor_cleanup_remote_cache', {
+            localPath: target.localCachePath,
+          }).catch(() => undefined);
+        }
         const idx = prev.findIndex((s) => s.id === sessionId);
         if (idx === -1) return prev;
         const next = prev.filter((s) => s.id !== sessionId);
@@ -1295,7 +1580,12 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
   const handleSessionMetaUpdate = useCallback(
     (
       sessionId: number,
-      patch: Partial<Pick<ArchiveSessionDescriptor, 'format' | 'readOnly' | 'dirtyCount' | 'fileName'>>,
+      patch: Partial<
+        Pick<
+          ArchiveSessionDescriptor,
+          'format' | 'readOnly' | 'dirtyCount' | 'fileName' | 'localCachePath'
+        >
+      >,
     ) => {
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, ...patch } : s)),
@@ -1347,7 +1637,11 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
                           : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
                       )}
                     >
-                      <PackageOpen className="size-3.5 shrink-0 text-accent" />
+                      {session.source.kind === 'sftp' ? (
+                        <Server className="size-3.5 shrink-0 text-terminal-blue" />
+                      ) : (
+                        <PackageOpen className="size-3.5 shrink-0 text-accent" />
+                      )}
                       {session.format ? (
                         <span className="shrink-0 rounded bg-surface/80 px-1 text-[10px] font-mono uppercase text-foreground-subtlest">
                           {session.format}
@@ -1383,18 +1677,32 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
           )}
 
           {sessions.length > 0 ? (
-            <ControlHintTooltip title={t('archiveEditor.openArchive')} side="bottom">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => void handlePickArchive()}
-                aria-label={t('archiveEditor.openArchive')}
-                className="shrink-0"
-              >
-                <Plus className="size-3.5" />
-              </Button>
-            </ControlHintTooltip>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <ControlHintTooltip title={t('archiveEditor.openArchive')} side="bottom">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => void handlePickArchive()}
+                  aria-label={t('archiveEditor.openArchive')}
+                  className="shrink-0"
+                >
+                  <Plus className="size-3.5" />
+                </Button>
+              </ControlHintTooltip>
+              <ControlHintTooltip title={t('archiveEditor.openRemoteArchive')} side="bottom">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => setRemotePickerOpen(true)}
+                  aria-label={t('archiveEditor.openRemoteArchive')}
+                  className="shrink-0"
+                >
+                  <Server className="size-3.5" />
+                </Button>
+              </ControlHintTooltip>
+            </div>
           ) : null}
         </div>
       </div>
@@ -1407,10 +1715,21 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
             <p className="text-ui-md font-medium text-foreground">{t('archiveEditor.emptyTitle')}</p>
             <p className="text-ui-xs text-foreground-subtle">{t('archiveEditor.emptyDesc')}</p>
           </div>
-          <Button type="button" size="sm" onClick={() => void handlePickArchive()}>
-            <PackageOpen className="mr-1.5 size-4" />
-            <span>{t('archiveEditor.openArchive')}</span>
-          </Button>
+          <div className="flex items-center gap-2.5">
+            <Button type="button" size="sm" onClick={() => void handlePickArchive()}>
+              <PackageOpen className="mr-1.5 size-4" />
+              <span>{t('archiveEditor.openArchive')}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setRemotePickerOpen(true)}
+            >
+              <Server className="mr-1.5 size-4" />
+              <span>{t('archiveEditor.openRemoteArchive')}</span>
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -1432,6 +1751,25 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
           </div>
         </div>
       ) : null}
+
+      <RemoteFilePickerModal
+        open={remotePickerOpen}
+        title={t('archiveEditor.openRemoteArchive')}
+        acceptExtensions={[
+          '.zip',
+          '.jar',
+          '.war',
+          '.ear',
+          '.apk',
+          '.tar',
+          '.tar.gz',
+          '.tgz',
+          '.7z',
+          '.rar',
+        ]}
+        onClose={() => setRemotePickerOpen(false)}
+        onSelect={(picked: RemoteFilePickedResult) => openOrActivateRemoteArchive(picked)}
+      />
     </section>
   );
 });

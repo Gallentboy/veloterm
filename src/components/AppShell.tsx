@@ -159,6 +159,17 @@ export function AppShell() {
     };
   }, []);
 
+  // 监听 SFTP 右键「在包编辑中打开」事件，切页到包编辑工作台
+  useEffect(() => {
+    const onOpenArchiveRemote = () => {
+      setPage('archiveEditor');
+    };
+    window.addEventListener('veloterm:open-archive-remote', onOpenArchiveRemote);
+    return () => {
+      window.removeEventListener('veloterm:open-archive-remote', onOpenArchiveRemote);
+    };
+  }, []);
+
   const openAiChat = (prompt?: string) => {
     setAiInitialPrompt(prompt ?? null);
     setAiChatOpen(true);
@@ -578,6 +589,10 @@ export function AppShell() {
                 <div className={cn('h-full min-h-0 w-full', page !== 'maven' && 'hidden')}>
                   <MavenScreen />
                 </div>
+                {/* 压缩包编辑器持久挂载：远程下载/上传及暂存修改切页不丢 */}
+                <div className={cn('h-full min-h-0 w-full', page !== 'archiveEditor' && 'hidden')}>
+                  <ArchiveEditorScreen />
+                </div>
                 {page === 'home' ? (
                   <WelcomeScreen
                     onNewTerminal={handleOpenNewTerminal}
@@ -598,9 +613,7 @@ export function AppShell() {
                   <EditorScreen />
                 ) : page === 'fileDiff' ? (
                   <FileDiffScreen />
-                ) : page === 'archiveEditor' ? (
-                  <ArchiveEditorScreen />
-                ) : page === 'files' || page === 'zk' || page === 'grpc' || page === 'db' || page === 'maven' ? null : page === 'hosts' ? (
+                ) : page === 'files' || page === 'zk' || page === 'grpc' || page === 'db' || page === 'maven' || page === 'archiveEditor' ? null : page === 'hosts' ? (
                   <HostsScreen
                     onConnectHost={(host) => {
                       createSession({ hostId: host.id, customTitle: host.name });

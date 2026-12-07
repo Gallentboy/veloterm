@@ -166,6 +166,65 @@ pub struct ArchiveApplyResult {
     pub backup_path: Option<String>,
 }
 
+const REMOTE_CACHE_DIR_NAME: &str = "veloterm-archive-cache";
+
+fn remote_cache_root() -> PathBuf {
+    std::env::temp_dir().join(REMOTE_CACHE_DIR_NAME)
+}
+
+/// 为远程 SFTP 压缩包分配隔离的本地临时缓存路径。
+#[tauri::command]
+pub async fn archive_editor_prepare_remote_cache(file_name: String) -> Result<String, String> {
+    let safe_name = Path::new(&file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("remote_archive.zip")
+        .to_string();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let session_dir = remote_cache_root().join(format!("s_{pid}_{nanos}"));
+    tokio::fs::create_dir_all(&session_dir)
+        .await
+        .map_err(|e| format!("Failed to create remote archive cache dir: {e}"))?;
+    Ok(session_dir.join(safe_name).to_string_lossy().to_string())
+}
+
+/// 清理指定远程会话的本地临时缓存目录（仅限 veloterm-archive-cache 内）。
+#[tauri::command]
+pub async fn archive_editor_cleanup_remote_cache(local_path: String) -> Result<(), String> {
+    let target = PathBuf::from(local_path.trim());
+    let root = remote_cache_root();
+    if let Some(parent) = target.parent()
+        && parent.starts_with(&root)
+        && parent != root
+    {
+        let _ = tokio::fs::remove_dir_all(parent).await;
+    }
+    Ok(())
+}
+
+/// 应用启动时清理上次异常退出遗留的孤儿临时缓存目录。
+pub fn cleanup_orphan_archive_caches() {
+    let root = remote_cache_root();
+    if !root.exists() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn archive_editor_pick_archive() -> Result<Option<String>, String> {
     let file = rfd::AsyncFileDialog::new()

@@ -254,6 +254,8 @@ pub fn run() {
             sftp::commands::sftp_remove,
             sftp::commands::sftp_scan_tree,
             sftp::commands::sftp_remove_tree,
+            sftp::commands::sftp_stat_file,
+            sftp::commands::sftp_backup_remote_file,
             sftp::commands::sftp_preview_fast_remove,
             sftp::commands::sftp_remove_fast,
             sftp::commands::sftp_dir_size,
@@ -295,6 +297,8 @@ pub fn run() {
 	            archive_editor::archive_editor_read_entry_text,
 	            archive_editor::archive_editor_extract_entry,
 	            archive_editor::archive_editor_apply_changes,
+	            archive_editor::archive_editor_prepare_remote_cache,
+	            archive_editor::archive_editor_cleanup_remote_cache,
 	        ])
         .on_menu_event(|app, event| {
             use tauri::Emitter;
@@ -343,6 +347,8 @@ pub fn run() {
             // （ls.exe/grep.exe/… → 同级目录 coreutils.exe；缺失创建、存在跳过）
             #[cfg(target_os = "windows")]
             tools::hardlinks::ensure_installed_tools();
+
+            archive_editor::cleanup_orphan_archive_caches();
 
             // 从 SQLCipher 数据库恢复已保存的日志等级阈值
             if let Ok(Some(saved_level)) = db::get_kv(&db_pool, "veloterm:settings:log-level") {

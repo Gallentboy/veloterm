@@ -12,14 +12,17 @@ import {
   FolderOpen,
   Pencil,
   Rows2,
+  Server,
   Trash2,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import * as monaco from 'monaco-editor';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { RemoteFilePickerModal, type RemoteFilePickedResult } from '@/components/common/RemoteFilePickerModal';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
+import { loadRemoteContent } from '@/editor/contentLoader';
 import { useDropTarget } from '@/hooks/useDropTarget';
 import { resolveLanguageIdWithContent } from '@/editor/languageMap';
 import { ensureExtendedLanguages } from '@/editor/languages';
@@ -167,6 +170,7 @@ interface SourcePaneProps {
   jsonError: string | null;
   onChangeContent: (next: string) => void;
   onPickFile: () => void;
+  onPickRemoteFile: () => void;
   onDropFile: (path: string) => void;
   onClear: () => void;
 }
@@ -179,6 +183,7 @@ const SourceEditorPane = memo(function SourceEditorPane({
   jsonError,
   onChangeContent,
   onPickFile,
+  onPickRemoteFile,
   onDropFile,
   onClear,
 }: SourcePaneProps) {
@@ -318,6 +323,16 @@ const SourceEditorPane = memo(function SourceEditorPane({
             <FolderOpen className="size-3.5" />
             <span>{t('fileDiff.openFile')}</span>
           </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={onPickRemoteFile}
+            className="h-7 gap-1 px-2 text-ui-xs"
+          >
+            <Server className="size-3.5" />
+            <span>{t('fileDiff.openRemoteFile')}</span>
+          </Button>
           {state.content || state.name ? (
             <ControlHintTooltip title={t('fileDiff.clearSide')} side="bottom">
               <Button
@@ -365,6 +380,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
   const [viewStage, setViewStage] = useState<'edit' | 'diff'>(() => cachedViewStage);
   const [leftSide, setLeftSide] = useState<SideFileState>(() => cachedLeftSide);
   const [rightSide, setRightSide] = useState<SideFileState>(() => cachedRightSide);
+  const [remotePickSide, setRemotePickSide] = useState<'left' | 'right' | null>(null);
 
   useEffect(() => {
     cachedViewStage = viewStage;
@@ -424,6 +440,36 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
     setLeftSide(rightSide);
     setRightSide(leftSide);
   }, [leftSide, rightSide]);
+
+  const handleRemoteFileSelected = useCallback(
+    async (picked: RemoteFilePickedResult) => {
+      const targetSide = remotePickSide;
+      if (!targetSide) return;
+      const setter = targetSide === 'left' ? setLeftSide : setRightSide;
+      try {
+        const res = await loadRemoteContent(picked.hostId, picked.remotePath);
+        if (!res) {
+          setter((prev) => ({
+            ...prev,
+            error: t('fileDiff.remoteReadUnavailable', { name: picked.fileName }),
+          }));
+          return;
+        }
+        setter({
+          name: `[${picked.hostName}] ${picked.fileName}`,
+          path: picked.remotePath,
+          content: res.content,
+          error: null,
+        });
+      } catch (err) {
+        setter((prev) => ({
+          ...prev,
+          error: err instanceof Error ? err.message : String(err),
+        }));
+      }
+    },
+    [remotePickSide, t],
+  );
 
   // 实时计算文本 / JSON 比对结果（编辑阶段用于报错提示，比对阶段直接喂给 DiffEditor）
   const jsonPrepared = useMemo(() => {
@@ -835,6 +881,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
               setLeftSide((prev) => ({ ...prev, content, error: null }))
             }
             onPickFile={() => void handlePickFile('left')}
+            onPickRemoteFile={() => setRemotePickSide('left')}
             onDropFile={(path) => void loadLocalFileToSide('left', path)}
             onClear={() => setLeftSide({ name: '', path: '', content: '', error: null })}
           />
@@ -849,6 +896,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
               setRightSide((prev) => ({ ...prev, content, error: null }))
             }
             onPickFile={() => void handlePickFile('right')}
+            onPickRemoteFile={() => setRemotePickSide('right')}
             onDropFile={(path) => void loadLocalFileToSide('right', path)}
             onClear={() => setRightSide({ name: '', path: '', content: '', error: null })}
           />
@@ -922,6 +970,13 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
           )}
         </div>
       )}
+
+      <RemoteFilePickerModal
+        open={remotePickSide !== null}
+        title={t('fileDiff.pickRemoteTitle')}
+        onClose={() => setRemotePickSide(null)}
+        onSelect={(picked) => void handleRemoteFileSelected(picked)}
+      />
     </div>
   );
 });

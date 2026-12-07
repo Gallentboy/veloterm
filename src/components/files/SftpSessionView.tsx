@@ -10,6 +10,7 @@ import {
   FolderOpen,
   HardDrive,
   Info,
+  PackageOpen,
   Pencil,
   RefreshCw,
   RotateCw,
@@ -2185,6 +2186,29 @@ export function SftpSessionView({
                     <FileDiff className="size-3.5 text-foreground-subtle" />
                     <span>{t('files.selectForCompare')}</span>
                   </button>
+                  {/\.(zip|jar|war|ear|apk|tar|tar\.gz|tgz|7z|rar)$/i.test(fileMenu.item.name) ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const target = fileMenu.item;
+                        setFileMenu(null);
+                        window.dispatchEvent(
+                          new CustomEvent('veloterm:open-archive-remote', {
+                            detail: {
+                              hostId,
+                              remotePath: target.path,
+                              fileName: target.name,
+                            },
+                          }),
+                        );
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-menu-hover"
+                    >
+                      <PackageOpen className="size-3.5 text-accent" />
+                      <span>{t('files.openInArchiveEditor')}</span>
+                    </button>
+                  ) : null}
                 </>
               ) : null}
               <button
