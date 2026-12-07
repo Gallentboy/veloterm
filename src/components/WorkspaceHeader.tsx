@@ -61,7 +61,9 @@ export function WorkspaceHeader({
               ? t('devTools.title')
               : page === 'serverOps'
                 ? t('serverOps.title')
-                : page === 'hosts'
+                : page === 'httpClient'
+                  ? t('httpClient.title')
+                  : page === 'hosts'
           ? t('hosts.title')
           : page === 'groups'
             ? t('groups.title')

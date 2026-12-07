@@ -13,6 +13,7 @@ import { EditorScreen } from '@/components/editor/EditorScreen';
 import { ArchiveEditorScreen } from '@/components/archive/ArchiveEditorScreen';
 import { DevToolsScreen } from '@/components/devtools/DevToolsScreen';
 import { ServerOpsScreen } from '@/components/serverops/ServerOpsScreen';
+import { HttpClientScreen } from '@/components/http/HttpClientScreen';
 import { FileDiffScreen } from '@/components/diff/FileDiffScreen';
 import { FilesScreen } from '@/components/files/FilesScreen';
 import { GroupsScreen } from '@/components/hosts/GroupsScreen';
@@ -619,6 +620,8 @@ export function AppShell() {
                   <DevToolsScreen />
                 ) : page === 'serverOps' ? (
                   <ServerOpsScreen />
+                ) : page === 'httpClient' ? (
+                  <HttpClientScreen />
                 ) : page === 'files' || page === 'zk' || page === 'grpc' || page === 'db' || page === 'maven' || page === 'archiveEditor' ? null : page === 'hosts' ? (
                   <HostsScreen
                     onConnectHost={(host) => {

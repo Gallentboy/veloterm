@@ -53,6 +53,8 @@ pub mod archive_editor;
 pub mod server_ops;
 /// 全量配置 AES-256-GCM 加密备份与迁移
 pub mod config_backup;
+/// 轻量 HTTP / REST 接口调试器
+pub mod http_client;
 
 #[tauri::command]
 fn is_apple_silicon() -> bool {
@@ -316,6 +318,7 @@ pub fn run() {
 	            config_backup::backup_export_encrypted,
 	            config_backup::backup_inspect_encrypted,
 	            config_backup::backup_import_encrypted,
+	            http_client::http_send_request,
 	        ])
         .on_menu_event(|app, event| {
             use tauri::Emitter;
