@@ -7,6 +7,7 @@ use tauri::State;
 
 use crate::sftp::manager::{
     connect_sftp_with_state, get_sftp_ssh_handle, resolve_host_chain, sftp_exec_capture_status,
+    sftp_exec_with_stdin,
 };
 use crate::sftp::types::SftpState;
 
@@ -551,6 +552,425 @@ pub async fn server_ops_docker_logs(
     Ok(out)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxLocationInfo {
+    pub path: String,
+    pub proxy_pass: Option<String>,
+    pub root: Option<String>,
+    pub alias: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxServerBlock {
+    pub server_names: Vec<String>,
+    pub listens: Vec<String>,
+    pub ssl: bool,
+    pub ssl_cert: Option<String>,
+    pub source_file: String,
+    pub locations: Vec<NginxLocationInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxUpstreamServer {
+    pub addr: String,
+    pub params: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxUpstreamBlock {
+    pub name: String,
+    pub servers: Vec<NginxUpstreamServer>,
+    pub source_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxOverview {
+    pub version: String,
+    pub config_test_ok: bool,
+    pub config_test_output: String,
+    pub servers: Vec<NginxServerBlock>,
+    pub upstreams: Vec<NginxUpstreamBlock>,
+    pub config_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxActionResult {
+    pub ok: bool,
+    pub output: String,
+}
+
+const NGINX_PATH_PREFIX: &str =
+    "PATH=\"$PATH:/usr/sbin:/sbin:/usr/local/sbin:/usr/local/nginx/sbin\"";
+
+fn strip_nginx_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = line.as_bytes();
+    for i in 0..bytes.len() {
+        match bytes[i] {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'#' if !in_single && !in_double => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_nginx_dump(
+    raw_dump: &str,
+) -> (Vec<NginxServerBlock>, Vec<NginxUpstreamBlock>, Vec<String>) {
+    let mut servers = Vec::new();
+    let mut upstreams = Vec::new();
+    let mut config_files = Vec::new();
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BlockKind {
+        Other,
+        Server,
+        Location,
+        Upstream,
+    }
+
+    let mut current_file = String::from("/etc/nginx/nginx.conf");
+    let mut stack: Vec<BlockKind> = Vec::new();
+    let mut cur_server: Option<NginxServerBlock> = None;
+    let mut cur_location: Option<NginxLocationInfo> = None;
+    let mut cur_upstream: Option<NginxUpstreamBlock> = None;
+    let mut stmt = String::new();
+
+    for raw_line in raw_dump.lines() {
+        let trimmed_raw = raw_line.trim();
+        if let Some(rest) = trimmed_raw.strip_prefix("# configuration file ") {
+            if let Some(path) = rest.strip_suffix(':') {
+                let path_str = path.trim().to_string();
+                if !path_str.is_empty() {
+                    if !config_files.contains(&path_str) {
+                        config_files.push(path_str.clone());
+                    }
+                    current_file = path_str;
+                }
+            }
+            continue;
+        }
+
+        let code = strip_nginx_comment(raw_line).trim();
+        if code.is_empty() {
+            continue;
+        }
+
+        for ch in code.chars() {
+            match ch {
+                '{' => {
+                    let header = stmt.trim().to_string();
+                    stmt.clear();
+                    let parts: Vec<&str> = header.split_whitespace().collect();
+                    let kind = match parts.first().copied() {
+                        Some("server") if parts.len() == 1 => {
+                            cur_server = Some(NginxServerBlock {
+                                server_names: Vec::new(),
+                                listens: Vec::new(),
+                                ssl: false,
+                                ssl_cert: None,
+                                source_file: current_file.clone(),
+                                locations: Vec::new(),
+                            });
+                            BlockKind::Server
+                        }
+                        Some("location") if cur_server.is_some() => {
+                            let loc_path = if parts.len() >= 2 {
+                                parts[1..].join(" ")
+                            } else {
+                                "/".to_string()
+                            };
+                            cur_location = Some(NginxLocationInfo {
+                                path: loc_path,
+                                proxy_pass: None,
+                                root: None,
+                                alias: None,
+                            });
+                            BlockKind::Location
+                        }
+                        Some("upstream") if parts.len() >= 2 => {
+                            cur_upstream = Some(NginxUpstreamBlock {
+                                name: parts[1].to_string(),
+                                servers: Vec::new(),
+                                source_file: current_file.clone(),
+                            });
+                            BlockKind::Upstream
+                        }
+                        _ => BlockKind::Other,
+                    };
+                    stack.push(kind);
+                }
+                '}' => {
+                    stmt.clear();
+                    if let Some(kind) = stack.pop() {
+                        match kind {
+                            BlockKind::Location => {
+                                if let (Some(srv), Some(loc)) =
+                                    (cur_server.as_mut(), cur_location.take())
+                                {
+                                    srv.locations.push(loc);
+                                }
+                            }
+                            BlockKind::Server => {
+                                if let Some(srv) = cur_server.take() {
+                                    servers.push(srv);
+                                }
+                            }
+                            BlockKind::Upstream => {
+                                if let Some(up) = cur_upstream.take() {
+                                    upstreams.push(up);
+                                }
+                            }
+                            BlockKind::Other => {}
+                        }
+                    }
+                }
+                ';' => {
+                    let line_stmt = stmt.trim().to_string();
+                    stmt.clear();
+                    let parts: Vec<&str> = line_stmt.split_whitespace().collect();
+                    if parts.is_empty() {
+                        continue;
+                    }
+                    let directive = parts[0];
+                    let args = &parts[1..];
+                    match stack.last().copied() {
+                        Some(BlockKind::Server) => {
+                            if let Some(srv) = cur_server.as_mut() {
+                                match directive {
+                                    "listen" if !args.is_empty() => {
+                                        let joined = args.join(" ");
+                                        if args.iter().any(|a| *a == "ssl") {
+                                            srv.ssl = true;
+                                        }
+                                        srv.listens.push(joined);
+                                    }
+                                    "server_name" => {
+                                        for name in args {
+                                            srv.server_names.push((*name).to_string());
+                                        }
+                                    }
+                                    "ssl_certificate" if !args.is_empty() => {
+                                        srv.ssl = true;
+                                        srv.ssl_cert = Some(args[0].to_string());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Some(BlockKind::Location) => {
+                            if let Some(loc) = cur_location.as_mut() {
+                                match directive {
+                                    "proxy_pass" if !args.is_empty() => {
+                                        loc.proxy_pass = Some(args[0].to_string());
+                                    }
+                                    "root" if !args.is_empty() => {
+                                        loc.root = Some(args[0].to_string());
+                                    }
+                                    "alias" if !args.is_empty() => {
+                                        loc.alias = Some(args[0].to_string());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Some(BlockKind::Upstream) => {
+                            if let Some(up) = cur_upstream.as_mut()
+                                && directive == "server"
+                                && !args.is_empty()
+                            {
+                                up.servers.push(NginxUpstreamServer {
+                                    addr: args[0].to_string(),
+                                    params: args[1..].join(" "),
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => stmt.push(ch),
+            }
+            if ch == '\n' {
+                stmt.push(' ');
+            }
+        }
+        stmt.push(' ');
+    }
+
+    (servers, upstreams, config_files)
+}
+
+fn validate_nginx_file_path(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || !trimmed.starts_with('/') {
+        return Err("Nginx config path must be an absolute path".to_string());
+    }
+    if trimmed.contains('\0') || trimmed.contains('\n') || trimmed.contains('\r') {
+        return Err("Invalid characters in Nginx config path".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub async fn server_ops_nginx_overview(
+    host_id: i64,
+    state: State<'_, SftpState>,
+) -> Result<NginxOverview, String> {
+    let cmd = format!(
+        "LC_ALL=C sh -c '{NGINX_PATH_PREFIX}; if ! command -v nginx >/dev/null 2>&1; then echo __NO_NGINX__; exit 0; fi; echo __VER__; nginx -v 2>&1; echo __TEST__; nginx -t 2>&1; echo __TEST_RC__:$?; echo __DUMP__; nginx -T 2>/dev/null'"
+    );
+    let (out, _) = exec_on_host(&state, host_id, &cmd, 15).await?;
+    if out.contains("__NO_NGINX__") {
+        return Err("nginx is not installed on this host".to_string());
+    }
+
+    let mut version = String::new();
+    let mut test_lines = Vec::new();
+    let mut dump_lines = Vec::new();
+    let mut test_ok = false;
+
+    #[derive(Clone, Copy)]
+    enum Section {
+        None,
+        Ver,
+        Test,
+        Dump,
+    }
+    let mut sec = Section::None;
+
+    for line in out.lines() {
+        let t = line.trim();
+        if t == "__VER__" {
+            sec = Section::Ver;
+            continue;
+        }
+        if t == "__TEST__" {
+            sec = Section::Test;
+            continue;
+        }
+        if let Some(rc_str) = t.strip_prefix("__TEST_RC__:") {
+            test_ok = rc_str.trim() == "0";
+            continue;
+        }
+        if t == "__DUMP__" {
+            sec = Section::Dump;
+            continue;
+        }
+        match sec {
+            Section::Ver if version.is_empty() && !t.is_empty() => {
+                version = t.to_string();
+            }
+            Section::Test => test_lines.push(line),
+            Section::Dump => dump_lines.push(line),
+            _ => {}
+        }
+    }
+
+    let dump_str = dump_lines.join("\n");
+    let (servers, upstreams, config_files) = parse_nginx_dump(&dump_str);
+
+    Ok(NginxOverview {
+        version,
+        config_test_ok: test_ok,
+        config_test_output: test_lines.join("\n").trim().to_string(),
+        servers,
+        upstreams,
+        config_files,
+    })
+}
+
+#[tauri::command]
+pub async fn server_ops_nginx_test(
+    host_id: i64,
+    state: State<'_, SftpState>,
+) -> Result<NginxActionResult, String> {
+    let cmd = format!("LC_ALL=C sh -c '{NGINX_PATH_PREFIX}; nginx -t 2>&1'");
+    let (out, code) = exec_on_host(&state, host_id, &cmd, 12).await?;
+    Ok(NginxActionResult {
+        ok: code.unwrap_or(1) == 0,
+        output: out.trim().to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn server_ops_nginx_reload(
+    host_id: i64,
+    state: State<'_, SftpState>,
+) -> Result<NginxActionResult, String> {
+    let cmd = format!("LC_ALL=C sh -c '{NGINX_PATH_PREFIX}; nginx -t 2>&1 && nginx -s reload 2>&1'");
+    let (out, code) = exec_on_host(&state, host_id, &cmd, 15).await?;
+    Ok(NginxActionResult {
+        ok: code.unwrap_or(1) == 0,
+        output: out.trim().to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn server_ops_nginx_read_file(
+    host_id: i64,
+    path: String,
+    state: State<'_, SftpState>,
+) -> Result<String, String> {
+    let safe_path = validate_nginx_file_path(&path)?;
+    let quoted = shell_quote_single(&safe_path);
+    let cmd = format!("cat {quoted} 2>&1");
+    let (out, code) = exec_on_host(&state, host_id, &cmd, 10).await?;
+    if code.unwrap_or(0) != 0 {
+        return Err(out.trim().to_string());
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn server_ops_nginx_save_file(
+    host_id: i64,
+    path: String,
+    content: String,
+    state: State<'_, SftpState>,
+) -> Result<NginxActionResult, String> {
+    let safe_path = validate_nginx_file_path(&path)?;
+    let hid = usize::try_from(host_id).map_err(|_| format!("Invalid host_id: {host_id}"))?;
+    let session_id = hid.to_string();
+    let ssh = match get_sftp_ssh_handle(&state, &session_id).await {
+        Some(h) => h,
+        None => {
+            let chain = resolve_host_chain(hid)?;
+            connect_sftp_with_state(&state, &session_id, chain).await?;
+            get_sftp_ssh_handle(&state, &session_id)
+                .await
+                .ok_or_else(|| "SSH connection unavailable".to_string())?
+        }
+    };
+
+    let quoted = shell_quote_single(&safe_path);
+    let write_cmd = format!("cat > {quoted}");
+    let (write_out, write_code) =
+        sftp_exec_with_stdin(&ssh, &write_cmd, content.as_bytes(), 15).await?;
+    if write_code.unwrap_or(0) != 0 {
+        return Err(if write_out.trim().is_empty() {
+            "Failed to write Nginx config file".to_string()
+        } else {
+            write_out.trim().to_string()
+        });
+    }
+
+    let test_cmd = format!("LC_ALL=C sh -c '{NGINX_PATH_PREFIX}; nginx -t 2>&1'");
+    let (test_out, test_code) = exec_on_host(&state, host_id, &test_cmd, 12).await?;
+    Ok(NginxActionResult {
+        ok: test_code.unwrap_or(1) == 0,
+        output: test_out.trim().to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,5 +1037,53 @@ tcp LISTEN 0 511 127.0.0.1:8080 0.0.0.0:* users:((\"java\",pid=2233,fd=12))\n";
         assert!(validate_container_id("abcdef123456").is_ok());
         assert!(validate_container_id("foo; rm -rf /").is_err());
         assert!(validate_container_id("").is_err());
+    }
+
+    #[test]
+    fn parses_nginx_dump_servers_and_upstreams() {
+        let dump = "\
+# configuration file /etc/nginx/conf.d/app.conf:
+upstream backend_api {
+    server 10.0.0.11:8080 weight=3;
+    server 10.0.0.12:8080 backup;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name api.example.com www.example.com;
+    ssl_certificate /etc/ssl/certs/api.pem;
+
+    location /api/ {
+        proxy_pass http://backend_api;
+    }
+
+    location /static/ {
+        root /var/www/html;
+    }
+}
+";
+        let (servers, upstreams, files) = parse_nginx_dump(dump);
+        assert_eq!(files, vec!["/etc/nginx/conf.d/app.conf"]);
+        assert_eq!(upstreams.len(), 1);
+        assert_eq!(upstreams[0].name, "backend_api");
+        assert_eq!(upstreams[0].servers.len(), 2);
+        assert_eq!(upstreams[0].servers[0].addr, "10.0.0.11:8080");
+        assert_eq!(upstreams[0].servers[0].params, "weight=3");
+
+        assert_eq!(servers.len(), 1);
+        assert!(servers[0].ssl);
+        assert_eq!(
+            servers[0].server_names,
+            vec!["api.example.com", "www.example.com"]
+        );
+        assert_eq!(servers[0].locations.len(), 2);
+        assert_eq!(
+            servers[0].locations[0].proxy_pass.as_deref(),
+            Some("http://backend_api")
+        );
+        assert_eq!(
+            servers[0].locations[1].root.as_deref(),
+            Some("/var/www/html")
+        );
     }
 }

@@ -2,15 +2,20 @@ import {
   Activity,
   AlertCircle,
   Box,
+  CheckCircle2,
   Cpu,
+  FileCode2,
   FileText,
+  Globe,
   HardDrive,
   Network,
   Play,
   RefreshCw,
   RotateCw,
+  Save,
   Search,
   Server,
+  Shield,
   Skull,
   Square,
   Terminal,
@@ -27,7 +32,48 @@ import { Spinner } from '@/components/ui/spinner';
 import { useHostsStore } from '@/hosts/HostsProvider';
 import { cn } from '@/lib/utils';
 
-type OpsTab = 'ports' | 'systemd' | 'disk' | 'docker';
+type OpsTab = 'ports' | 'systemd' | 'docker' | 'nginx' | 'disk';
+
+interface NginxLocationInfo {
+  path: string;
+  proxyPass: string | null;
+  root: string | null;
+  alias: string | null;
+}
+
+interface NginxServerBlock {
+  serverNames: string[];
+  listens: string[];
+  ssl: boolean;
+  sslCert: string | null;
+  sourceFile: string;
+  locations: NginxLocationInfo[];
+}
+
+interface NginxUpstreamServer {
+  addr: string;
+  params: string;
+}
+
+interface NginxUpstreamBlock {
+  name: string;
+  servers: NginxUpstreamServer[];
+  sourceFile: string;
+}
+
+interface NginxOverview {
+  version: string;
+  configTestOk: boolean;
+  configTestOutput: string;
+  servers: NginxServerBlock[];
+  upstreams: NginxUpstreamBlock[];
+  configFiles: string[];
+}
+
+interface NginxActionResult {
+  ok: boolean;
+  output: string;
+}
 
 interface DockerContainerInfo {
   runtime: 'docker' | 'podman';
@@ -106,6 +152,13 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
   const [dockerLogsTarget, setDockerLogsTarget] = useState<DockerContainerInfo | null>(null);
   const [dockerLogsText, setDockerLogsText] = useState('');
   const [dockerLogsLoading, setDockerLogsLoading] = useState(false);
+  const [nginxOverview, setNginxOverview] = useState<NginxOverview | null>(null);
+  const [nginxActionBusy, setNginxActionBusy] = useState(false);
+  const [nginxFeedback, setNginxFeedback] = useState<NginxActionResult | null>(null);
+  const [nginxEditingPath, setNginxEditingPath] = useState<string | null>(null);
+  const [nginxEditingContent, setNginxEditingContent] = useState('');
+  const [nginxEditorLoading, setNginxEditorLoading] = useState(false);
+  const [nginxSaving, setNginxSaving] = useState(false);
 
   const [journalUnit, setJournalUnit] = useState<string | null>(null);
   const [journalText, setJournalText] = useState('');
@@ -147,6 +200,9 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
       } else if (activeTab === 'docker') {
         const list = await invoke<DockerContainerInfo[]>('server_ops_docker_list', { hostId });
         setContainers(list);
+      } else if (activeTab === 'nginx') {
+        const res = await invoke<NginxOverview>('server_ops_nginx_overview', { hostId });
+        setNginxOverview(res);
       } else {
         const res = await invoke<ServerDiskOverview>('server_ops_disk_overview', {
           hostId,
@@ -290,6 +346,79 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     [selectedHostId, hosts],
   );
 
+  const handleNginxTest = useCallback(async () => {
+    if (!selectedHostId) return;
+    setNginxActionBusy(true);
+    try {
+      const res = await invoke<NginxActionResult>('server_ops_nginx_test', {
+        hostId: Number(selectedHostId),
+      });
+      setNginxFeedback(res);
+    } catch (err) {
+      setNginxFeedback({ ok: false, output: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setNginxActionBusy(false);
+    }
+  }, [selectedHostId]);
+
+  const handleNginxReload = useCallback(async () => {
+    if (!selectedHostId) return;
+    setNginxActionBusy(true);
+    try {
+      const res = await invoke<NginxActionResult>('server_ops_nginx_reload', {
+        hostId: Number(selectedHostId),
+      });
+      setNginxFeedback(res);
+      if (res.ok) {
+        await loadCurrentTab();
+      }
+    } catch (err) {
+      setNginxFeedback({ ok: false, output: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setNginxActionBusy(false);
+    }
+  }, [selectedHostId, loadCurrentTab]);
+
+  const handleNginxOpenFile = useCallback(
+    async (path: string) => {
+      if (!selectedHostId) return;
+      setNginxEditingPath(path);
+      setNginxEditorLoading(true);
+      try {
+        const content = await invoke<string>('server_ops_nginx_read_file', {
+          hostId: Number(selectedHostId),
+          path,
+        });
+        setNginxEditingContent(content);
+      } catch (err) {
+        setNginxEditingContent(err instanceof Error ? err.message : String(err));
+      } finally {
+        setNginxEditorLoading(false);
+      }
+    },
+    [selectedHostId],
+  );
+
+  const handleNginxSaveFile = useCallback(async () => {
+    if (!selectedHostId || !nginxEditingPath) return;
+    setNginxSaving(true);
+    try {
+      const res = await invoke<NginxActionResult>('server_ops_nginx_save_file', {
+        hostId: Number(selectedHostId),
+        path: nginxEditingPath,
+        content: nginxEditingContent,
+      });
+      setNginxFeedback(res);
+      if (res.ok) {
+        await loadCurrentTab();
+      }
+    } catch (err) {
+      setNginxFeedback({ ok: false, output: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setNginxSaving(false);
+    }
+  }, [selectedHostId, nginxEditingPath, nginxEditingContent, loadCurrentTab]);
+
   const filteredPorts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return ports;
@@ -335,6 +464,34 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     );
   }, [containers, searchQuery]);
 
+  const filteredNginxServers = useMemo(() => {
+    const list = nginxOverview?.servers ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (s) =>
+        s.serverNames.some((n) => n.toLowerCase().includes(q)) ||
+        s.listens.some((l) => l.toLowerCase().includes(q)) ||
+        s.sourceFile.toLowerCase().includes(q) ||
+        s.locations.some(
+          (loc) =>
+            loc.path.toLowerCase().includes(q) ||
+            (loc.proxyPass ?? '').toLowerCase().includes(q),
+        ),
+    );
+  }, [nginxOverview, searchQuery]);
+
+  const filteredNginxUpstreams = useMemo(() => {
+    const list = nginxOverview?.upstreams ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.servers.some((s) => s.addr.toLowerCase().includes(q)),
+    );
+  }, [nginxOverview, searchQuery]);
+
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {/* 顶部栏：主机选择 + Tab + 刷新 */}
@@ -360,6 +517,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                 { id: 'ports', label: t('serverOps.tabPorts'), icon: Network },
                 { id: 'systemd', label: t('serverOps.tabSystemd'), icon: Activity },
                 { id: 'docker', label: t('serverOps.tabDocker'), icon: Box },
+                { id: 'nginx', label: t('serverOps.tabNginx'), icon: Globe },
                 { id: 'disk', label: t('serverOps.tabDisk'), icon: HardDrive },
               ] as const
             ).map((tab) => {
@@ -837,6 +995,283 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                   </pre>
                 </div>
               ) : null}
+            </div>
+          ) : activeTab === 'nginx' ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+              {/* 顶部状态与动作栏 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface/40 px-3 py-2">
+                <div className="flex flex-wrap items-center gap-2 text-ui-xs">
+                  <span className="font-mono font-semibold text-foreground">
+                    {nginxOverview?.version || 'nginx'}
+                  </span>
+                  {nginxOverview ? (
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold',
+                        nginxOverview.configTestOk
+                          ? 'bg-terminal-green/15 text-terminal-green'
+                          : 'bg-terminal-red/15 text-terminal-red',
+                      )}
+                    >
+                      {nginxOverview.configTestOk ? (
+                        <CheckCircle2 className="size-3" />
+                      ) : (
+                        <AlertCircle className="size-3" />
+                      )}
+                      <span>
+                        {nginxOverview.configTestOk
+                          ? t('serverOps.nginxSyntaxOk')
+                          : t('serverOps.nginxSyntaxErr')}
+                      </span>
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={nginxActionBusy}
+                    onClick={() => void handleNginxTest()}
+                  >
+                    <CheckCircle2 className="size-3.5 text-terminal-blue" />
+                    <span>{t('serverOps.nginxTestBtn')}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    disabled={nginxActionBusy}
+                    onClick={() => void handleNginxReload()}
+                  >
+                    <RotateCw className={cn('size-3.5', nginxActionBusy && 'animate-spin')} />
+                    <span>{t('serverOps.nginxReloadBtn')}</span>
+                  </Button>
+                </div>
+              </div>
+
+              {nginxFeedback ? (
+                <div
+                  className={cn(
+                    'flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-ui-xs',
+                    nginxFeedback.ok
+                      ? 'border-terminal-green/30 bg-terminal-green/10 text-terminal-green'
+                      : 'border-terminal-red/30 bg-terminal-red/10 text-terminal-red',
+                  )}
+                >
+                  <pre className="min-w-0 flex-1 font-mono text-[11px] whitespace-pre-wrap">
+                    {nginxFeedback.output || (nginxFeedback.ok ? 'OK' : 'Failed')}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={() => setNginxFeedback(null)}
+                    className="rounded p-0.5 hover:bg-background/40"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              ) : null}
+
+              <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+                <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
+                  {/* 虚拟主机列表 */}
+                  <div className="flex flex-col gap-2">
+                    <div className="text-ui-xs font-semibold text-foreground-subtle">
+                      {t('serverOps.nginxServersTitle')} ({filteredNginxServers.length})
+                    </div>
+                    {filteredNginxServers.length === 0 ? (
+                      <div className="rounded-xl border border-border/60 bg-surface/30 px-3 py-5 text-center text-ui-xs text-foreground-subtlest">
+                        {t('serverOps.nginxNoServers')}
+                      </div>
+                    ) : (
+                      filteredNginxServers.map((srv, idx) => (
+                        <div
+                          key={`${srv.sourceFile}-${idx}`}
+                          className="flex flex-col gap-2 rounded-xl border border-border/70 bg-surface/40 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(srv.serverNames.length > 0 ? srv.serverNames : ['_']).map((name) => (
+                                <span
+                                  key={name}
+                                  className="rounded bg-terminal-blue/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-terminal-blue"
+                                >
+                                  {name}
+                                </span>
+                              ))}
+                              {srv.ssl ? (
+                                <span className="inline-flex items-center gap-1 rounded bg-terminal-green/15 px-1.5 py-0.5 text-[10px] font-semibold text-terminal-green">
+                                  <Shield className="size-3" />
+                                  HTTPS
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => void handleNginxOpenFile(srv.sourceFile)}
+                              className="h-6 gap-1 px-2 text-[11px] text-foreground-subtle"
+                            >
+                              <FileCode2 className="size-3 text-terminal-blue" />
+                              <span className="max-w-[220px] truncate font-mono">
+                                {srv.sourceFile}
+                              </span>
+                            </Button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-foreground-subtle">
+                            <span className="text-foreground-subtlest">listen:</span>
+                            {(srv.listens.length > 0 ? srv.listens : ['80']).map((l, i) => (
+                              <span key={i} className="rounded bg-surface px-1.5 py-0.5">
+                                {l}
+                              </span>
+                            ))}
+                          </div>
+
+                          {srv.locations.length > 0 ? (
+                            <div className="flex flex-col gap-1 border-t border-border/40 pt-2 font-mono text-[11px]">
+                              {srv.locations.map((loc, lidx) => (
+                                <div
+                                  key={`${loc.path}-${lidx}`}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded px-1.5 py-0.5 hover:bg-hover/40"
+                                >
+                                  <span className="font-semibold text-foreground">{loc.path}</span>
+                                  <span className="text-foreground-subtle">
+                                    {loc.proxyPass
+                                      ? `→ ${loc.proxyPass}`
+                                      : loc.root
+                                        ? `root ${loc.root}`
+                                        : loc.alias
+                                          ? `alias ${loc.alias}`
+                                          : '-'}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Upstream 列表 */}
+                  <div className="flex flex-col gap-2">
+                    <div className="text-ui-xs font-semibold text-foreground-subtle">
+                      {t('serverOps.nginxUpstreamsTitle')} ({filteredNginxUpstreams.length})
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+                      {filteredNginxUpstreams.map((up) => (
+                        <div
+                          key={up.name}
+                          className="flex flex-col gap-1.5 rounded-xl border border-border/70 bg-surface/40 p-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-ui-xs font-semibold text-terminal-blue">
+                              upstream {up.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleNginxOpenFile(up.sourceFile)}
+                              className="max-w-[180px] truncate font-mono text-[10px] text-foreground-subtlest hover:text-foreground"
+                            >
+                              {up.sourceFile}
+                            </button>
+                          </div>
+                          <div className="flex flex-col gap-1 font-mono text-[11px]">
+                            {up.servers.map((node, nidx) => (
+                              <div
+                                key={`${node.addr}-${nidx}`}
+                                className="flex items-center justify-between gap-2 rounded bg-surface/70 px-2 py-1"
+                              >
+                                <span className="text-foreground">{node.addr}</span>
+                                {node.params ? (
+                                  <span className="text-[10px] text-foreground-subtlest">
+                                    {node.params}
+                                  </span>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 配置文件快捷入口 */}
+                  {(nginxOverview?.configFiles.length ?? 0) > 0 ? (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="text-ui-xs font-semibold text-foreground-subtle">
+                        {t('serverOps.nginxFilesTitle')}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {nginxOverview?.configFiles.map((filePath) => (
+                          <button
+                            key={filePath}
+                            type="button"
+                            onClick={() => void handleNginxOpenFile(filePath)}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors',
+                              nginxEditingPath === filePath
+                                ? 'border-terminal-blue bg-terminal-blue/15 text-terminal-blue'
+                                : 'border-border/70 bg-surface/40 text-foreground-subtle hover:bg-hover hover:text-foreground',
+                            )}
+                          >
+                            <FileCode2 className="size-3" />
+                            <span>{filePath}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* 右侧配置编辑抽屉 */}
+                {nginxEditingPath ? (
+                  <div className="flex w-[480px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                    <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs">
+                      <span className="min-w-0 flex-1 truncate font-mono font-semibold text-foreground">
+                        {nginxEditingPath}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          disabled={nginxSaving || nginxEditorLoading}
+                          onClick={() => void handleNginxSaveFile()}
+                        >
+                          <Save className="size-3" />
+                          <span>{t('serverOps.nginxSaveAndTest')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          onClick={() => setNginxEditingPath(null)}
+                          className="size-6"
+                        >
+                          <X className="size-3" />
+                        </Button>
+                      </div>
+                    </div>
+                    {nginxEditorLoading ? (
+                      <div className="flex flex-1 items-center justify-center">
+                        <Spinner className="size-5" />
+                      </div>
+                    ) : (
+                      <textarea
+                        value={nginxEditingContent}
+                        onChange={(e) => setNginxEditingContent(e.target.value)}
+                        spellCheck={false}
+                        className="min-h-0 flex-1 resize-none bg-background p-3 font-mono text-[11.5px] leading-relaxed text-foreground outline-none"
+                      />
+                    )}
+                  </div>
+                ) : null}
+              </div>
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
