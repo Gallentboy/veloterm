@@ -57,7 +57,9 @@ export function WorkspaceHeader({
           ? t('fileDiff.title')
           : page === 'archiveEditor'
             ? t('archiveEditor.title')
-            : page === 'hosts'
+            : page === 'devTools'
+              ? t('devTools.title')
+              : page === 'hosts'
           ? t('hosts.title')
           : page === 'groups'
             ? t('groups.title')

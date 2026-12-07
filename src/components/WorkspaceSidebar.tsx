@@ -1,4 +1,4 @@
-import { Boxes, Command, Cylinder, Database, FileCode, FileDiff, FolderSync, FolderTree, History, House, ListChecks, Network, Package, PackageOpen, Server, Settings, TableProperties, Terminal, Waypoints, Webhook } from 'lucide-react';
+import { Boxes, Command, Cylinder, Database, FileCode, FileDiff, FolderSync, FolderTree, History, House, ListChecks, Network, Package, PackageOpen, Server, Settings, TableProperties, Terminal, Waypoints, Webhook, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ComponentType } from 'react';
 import { useEffect, useState } from 'react';
@@ -14,7 +14,7 @@ import {
   SIDEBAR_VISIBILITY_EVENT,
 } from '@/services/sidebarVisibility';
 
-export type Page = 'home' | 'terminal' | 'editor' | 'files' | 'fileDiff' | 'archiveEditor' | 'hosts' | 'groups' | 'commands' | 'dbhosts' | 'db' | 'zk' | 'zkhosts' | 'relays' | 'history' | 'batchExec' | 'jsScript' | 'scheduler' | 'webhook' | 'maven' | 'grpc' | 'settings';
+export type Page = 'home' | 'terminal' | 'editor' | 'files' | 'fileDiff' | 'archiveEditor' | 'devTools' | 'hosts' | 'groups' | 'commands' | 'dbhosts' | 'db' | 'zk' | 'zkhosts' | 'relays' | 'history' | 'batchExec' | 'jsScript' | 'scheduler' | 'webhook' | 'maven' | 'grpc' | 'settings';
 
 /** 侧栏导航项（settings 固定展示，不参与可见性配置）。设置页的菜单展示
  *  区块与此清单同源（同一导出），勾选状态经 kv + 事件实时联动。 */
@@ -29,6 +29,7 @@ export const SIDEBAR_NAV_ITEMS: Array<{
   { page: 'files', icon: FolderSync, navKey: 'nav.files' },
   { page: 'fileDiff', icon: FileDiff, navKey: 'nav.fileDiff' },
   { page: 'archiveEditor', icon: PackageOpen, navKey: 'nav.archiveEditor' },
+  { page: 'devTools', icon: Wrench, navKey: 'nav.devTools' },
   { page: 'hosts', icon: Server, navKey: 'nav.hosts' },
   { page: 'relays', icon: Waypoints, navKey: 'nav.relays' },
   { page: 'history', icon: History, navKey: 'nav.history' },

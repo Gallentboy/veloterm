@@ -299,6 +299,7 @@ pub fn run() {
 	            archive_editor::archive_editor_apply_changes,
 	            archive_editor::archive_editor_prepare_remote_cache,
 	            archive_editor::archive_editor_cleanup_remote_cache,
+	            cert::probe_remote_ssl_cert,
 	        ])
         .on_menu_event(|app, event| {
             use tauri::Emitter;

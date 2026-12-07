@@ -191,6 +191,136 @@ pub fn parse_certificate(content: String) -> Result<CertParseResult, String> {
     })
 }
 
+#[derive(Debug)]
+struct NoCertVerifier;
+
+impl rustls::client::danger::ServerCertVerifier for NoCertVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::aws_lc_rs::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn der_to_pem(der: &[u8]) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("-----END CERTIFICATE-----");
+    out
+}
+
+/// 在线探测远程主机 TLS 证书链（跳过验证以便完整检视过期或自签证书）。
+#[tauri::command]
+pub async fn probe_remote_ssl_cert(
+    host: String,
+    port: Option<u16>,
+) -> Result<CertParseResult, String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err("Host is empty".to_string());
+    }
+    // 支持直接输入 example.com:8443 或分别传 host + port
+    let (clean_host, resolved_port) = if let Some((h, p_str)) = trimmed.rsplit_once(':')
+        && !h.contains(':')
+        && let Ok(p) = p_str.parse::<u16>()
+    {
+        (h.trim().to_string(), p)
+    } else {
+        (trimmed.to_string(), port.unwrap_or(443))
+    };
+
+    tokio::task::spawn_blocking(move || probe_remote_ssl_sync(&clean_host, resolved_port))
+        .await
+        .map_err(|e| format!("Failed to join SSL probe task: {e}"))?
+}
+
+fn probe_remote_ssl_sync(host: &str, port: u16) -> Result<CertParseResult, String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let addr = format!("{host}:{port}")
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for '{host}:{port}': {e}"))?
+        .next()
+        .ok_or_else(|| format!("No address resolved for '{host}:{port}'"))?;
+
+    let mut tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(8))
+        .map_err(|e| format!("TCP connection failed to '{host}:{port}': {e}"))?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(8)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(8)));
+
+    let config = rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NoCertVerifier))
+        .with_no_client_auth();
+
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|e| format!("Invalid server name '{host}': {e}"))?;
+
+    let mut conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|e| format!("Failed to initialize TLS session: {e}"))?;
+    let _ = conn.complete_io(&mut tcp);
+
+    let certs = conn
+        .peer_certificates()
+        .ok_or_else(|| format!("No peer certificates returned by '{host}:{port}'"))?;
+
+    let mut certificates = Vec::new();
+    let mut pem_parts = Vec::new();
+    for der in certs {
+        if let Ok((_, cert)) = x509_parser::parse_x509_certificate(der.as_ref()) {
+            certificates.push(parse_single_cert(&cert, der.as_ref()));
+            pem_parts.push(der_to_pem(der.as_ref()));
+        }
+    }
+
+    if certificates.is_empty() {
+        return Err("Peer returned certificates but none could be parsed".to_string());
+    }
+
+    Ok(CertParseResult {
+        certificates,
+        raw_pem: pem_parts.join("\n"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
