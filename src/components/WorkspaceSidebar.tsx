@@ -82,8 +82,11 @@ export function WorkspaceSidebar({ activePage, onPageChange, className }: Worksp
       {/* 顶部拖拽条：macOS 原生红绿灯悬浮在这条区域上（h-12 与 Header 同高） */}
       <div className="h-12 shrink-0" data-tauri-drag-region />
 
-      {/* 导航容器：ZCode 同款 gap-1 / px-2 / py-3；顺序与可见性由设置页配置（实时联动） */}
-      <nav className="flex flex-col gap-1 px-2 py-3">
+      {/* 导航容器：内容超出时独立上下滚动，底部设置栏始终固定 */}
+      <nav
+        className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 py-3"
+        data-tauri-drag-region
+      >
         {orderedItems.map(({ page, icon, navKey }) => (
           <SidebarMenuButton
             key={page}
@@ -94,8 +97,6 @@ export function WorkspaceSidebar({ activePage, onPageChange, className }: Worksp
           />
         ))}
       </nav>
-
-      <div className="min-h-0 flex-1" data-tauri-drag-region />
 
       {/* 底部：设置入口靠右下角（ZCode 侧栏底部布局，无分隔线）；tooltip 右对齐避免被侧栏裁剪 */}
       <footer className="flex shrink-0 items-center justify-end p-2 pr-3">
