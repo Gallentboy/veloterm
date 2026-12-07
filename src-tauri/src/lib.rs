@@ -51,6 +51,7 @@ pub mod local_diff;
 pub mod archive_editor;
 /// 主机快捷运维面板（端口/进程/Systemd/磁盘）
 pub mod server_ops;
+pub mod live_tail;
 /// 全量配置 AES-256-GCM 加密备份与迁移
 pub mod config_backup;
 /// 轻量 HTTP / REST 接口调试器
@@ -89,6 +90,7 @@ pub fn run() {
         .manage(zk::ZkState::new())
         .manage(db_browser::DbState::new())
         .manage(fleet_exec::FleetExecState::default())
+        .manage(live_tail::LiveTailState::default())
         .invoke_handler(tauri::generate_handler![
             is_apple_silicon,
             about::show_about_window,
@@ -316,6 +318,8 @@ pub fn run() {
 	            server_ops::server_ops_docker_list,
 	            server_ops::server_ops_docker_action,
 	            server_ops::server_ops_docker_logs,
+	            live_tail::live_tail_start,
+	            live_tail::live_tail_stop,
 	            config_backup::backup_pick_export_path,
 	            config_backup::backup_pick_import_path,
 	            config_backup::backup_export_encrypted,
