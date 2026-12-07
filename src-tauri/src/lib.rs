@@ -51,6 +51,8 @@ pub mod local_diff;
 pub mod archive_editor;
 /// 主机快捷运维面板（端口/进程/Systemd/磁盘）
 pub mod server_ops;
+/// 全量配置 AES-256-GCM 加密备份与迁移
+pub mod config_backup;
 
 #[tauri::command]
 fn is_apple_silicon() -> bool {
@@ -309,6 +311,11 @@ pub fn run() {
 	            server_ops::server_ops_systemd_action,
 	            server_ops::server_ops_journal_tail,
 	            server_ops::server_ops_disk_overview,
+	            config_backup::backup_pick_export_path,
+	            config_backup::backup_pick_import_path,
+	            config_backup::backup_export_encrypted,
+	            config_backup::backup_inspect_encrypted,
+	            config_backup::backup_import_encrypted,
 	        ])
         .on_menu_event(|app, event| {
             use tauri::Emitter;

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Select } from '@/components/hosts/formFields';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { SettingOptionGroup, SettingsSection, SettingRow } from '@/components/settings';
+import { ConfigBackupSection } from '@/components/settings/ConfigBackupSection';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useAppVersion } from '@/hooks/useAppVersion';
@@ -374,6 +375,8 @@ export function SettingsScreen() {
           }}
         />
       ) : null}
+
+      <ConfigBackupSection />
 
       {/* 已知主机单条移除确认（工程约定：删除必须弹窗确认） */}
       <ConfirmDialog
