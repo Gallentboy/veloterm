@@ -94,6 +94,9 @@ pub struct RuleRuntime {
     pub last_error: Option<String>,
     /// Remote 规则服务器实际分配的端口（bind_port=0 时由服务器分配）
     pub effective_port: Option<u16>,
+    pub active_connections: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +125,21 @@ fn row_to_rule(row: &rusqlite::Row<'_>) -> rusqlite::Result<PortForwardRule> {
         target_port: row.get::<_, i64>("target_port")? as u16,
         enabled: row.get::<_, i64>("enabled")? != 0,
     })
+}
+
+pub fn db_list_all(pool: &DbPool) -> Result<Vec<PortForwardRule>, String> {
+    let conn = pool
+        .get()
+        .map_err(|e| format!("failed to get db connection: {e}"))?;
+    let mut stmt = conn
+        .prepare("SELECT * FROM port_forwards ORDER BY host_id, id")
+        .map_err(|e| format!("failed to list all port forwards: {e}"))?;
+    let rules = stmt
+        .query_map([], row_to_rule)
+        .map_err(|e| format!("failed to query all port forwards: {e}"))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| format!("failed to read port forward rows: {e}"))?;
+    Ok(rules)
 }
 
 pub fn db_list_by_host(pool: &DbPool, host_id: i64) -> Result<Vec<PortForwardRule>, String> {
@@ -356,6 +374,9 @@ impl PortForwardManager {
                             },
                             last_error: None,
                             effective_port: None,
+                            active_connections: 0,
+                            bytes_in: 0,
+                            bytes_out: 0,
                         },
                     )
                 })
@@ -385,6 +406,19 @@ impl PortForwardManager {
                 .get(&host_id)
                 .map(|rt| rt.states.lock().unwrap().values().cloned().collect())
                 .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn all_states(&self) -> Vec<ForwardStateMsg> {
+        match self.hosts.try_lock() {
+            Ok(hosts) => hosts
+                .iter()
+                .map(|(&host_id, rt)| ForwardStateMsg {
+                    host_id,
+                    rules: rt.states.lock().unwrap().values().cloned().collect(),
+                })
+                .collect(),
             Err(_) => Vec::new(),
         }
     }
@@ -685,8 +719,9 @@ async fn run_listener_rule(
                 let Ok((socket, _peer)) = accepted else { break };
                 let handle = Arc::clone(&handle);
                 let rule = rule.clone();
+                let states = Arc::clone(&states);
                 conns.spawn(async move {
-                    handle_listener_connection(rule, handle, socket).await;
+                    handle_listener_connection(rule, handle, socket, states).await;
                 });
             }
             _ = conns.join_next(), if !conns.is_empty() => {}
@@ -696,11 +731,50 @@ async fn run_listener_rule(
     while conns.join_next().await.is_some() {}
 }
 
+struct ConnStatsGuard {
+    states: Arc<Mutex<HashMap<i64, RuleRuntime>>>,
+    rule_id: i64,
+}
+
+impl ConnStatsGuard {
+    fn enter(states: &Arc<Mutex<HashMap<i64, RuleRuntime>>>, rule_id: i64) -> Self {
+        if let Ok(mut map) = states.lock()
+            && let Some(rt) = map.get_mut(&rule_id)
+        {
+            rt.active_connections = rt.active_connections.saturating_add(1);
+        }
+        Self {
+            states: Arc::clone(states),
+            rule_id,
+        }
+    }
+
+    fn record_bytes(&self, bytes_out: u64, bytes_in: u64) {
+        if let Ok(mut map) = self.states.lock()
+            && let Some(rt) = map.get_mut(&self.rule_id)
+        {
+            rt.bytes_out = rt.bytes_out.saturating_add(bytes_out);
+            rt.bytes_in = rt.bytes_in.saturating_add(bytes_in);
+        }
+    }
+}
+
+impl Drop for ConnStatsGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.states.lock()
+            && let Some(rt) = map.get_mut(&self.rule_id)
+        {
+            rt.active_connections = rt.active_connections.saturating_sub(1);
+        }
+    }
+}
+
 /// 单个入站连接：Local 直连目标；Dynamic 先做 SOCKS5 握手解析目标
 async fn handle_listener_connection(
     rule: PortForwardRule,
     handle: SharedHandle,
     mut socket: TcpStream,
+    states: Arc<Mutex<HashMap<i64, RuleRuntime>>>,
 ) {
     let (target_host, target_port) = match rule.kind {
         PortForwardKind::Local => (rule.target_host.clone(), rule.target_port),
@@ -722,7 +796,12 @@ async fn handle_listener_connection(
         Ok(channel) => channel,
         Err(_) => return,
     };
-    let _ = tokio::io::copy_bidirectional(&mut socket, &mut channel.into_stream()).await;
+    let guard = ConnStatsGuard::enter(&states, rule.id);
+    if let Ok((out_b, in_b)) =
+        tokio::io::copy_bidirectional(&mut socket, &mut channel.into_stream()).await
+    {
+        guard.record_bytes(out_b, in_b);
+    }
 }
 
 /// SOCKS5 服务端握手（fast-socks5）：完成无认证协商、读取 CONNECT 命令，
@@ -773,7 +852,12 @@ async fn handle_forwarded_inbound(
         let _ = channel.close().await;
         return;
     };
-    let _ = tokio::io::copy_bidirectional(&mut local, &mut channel.into_stream()).await;
+    let guard = ConnStatsGuard::enter(states, rule.id);
+    if let Ok((out_b, in_b)) =
+        tokio::io::copy_bidirectional(&mut local, &mut channel.into_stream()).await
+    {
+        guard.record_bytes(out_b, in_b);
+    }
 }
 
 /// remote 规则的服务器侧实际监听端口：优先 tcpip_forward 返回的分配值，
@@ -792,6 +876,13 @@ fn effective_remote_bind_port(
 }
 
 // ─────────────────────── tauri 命令 ───────────────────────
+
+/// 列出全部主机的转发规则（全局隧道工作台用）
+#[tauri::command]
+pub async fn port_forward_list_all() -> Result<Vec<PortForwardRule>, String> {
+    let pool = db::global_pool().ok_or("数据库未初始化")?;
+    db_list_all(&pool)
+}
 
 /// 列出某主机的全部转发规则（运行态另经 port_forward_states / 事件）
 #[tauri::command]
@@ -854,6 +945,12 @@ pub fn port_forward_states(
     host_id: i64,
 ) -> Vec<RuleRuntime> {
     manager.states_of(host_id)
+}
+
+/// 前端查询全部主机的规则运行态（含活跃连接与流量统计）
+#[tauri::command]
+pub fn port_forward_all_states(manager: State<'_, PortForwardManager>) -> Vec<ForwardStateMsg> {
+    manager.all_states()
 }
 
 #[cfg(test)]

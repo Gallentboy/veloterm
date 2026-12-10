@@ -25,6 +25,9 @@ export interface RuleRuntime {
   lastError: string | null;
   /** remote 规则服务器实际分配端口（bind_port=0 时） */
   effectivePort: number | null;
+  activeConnections?: number;
+  bytesIn?: number;
+  bytesOut?: number;
 }
 
 export interface ForwardStateMsg {
@@ -34,6 +37,10 @@ export interface ForwardStateMsg {
 
 export function listPortForwards(hostId: number): Promise<PortForwardRule[]> {
   return invoke<PortForwardRule[]>('port_forward_list', { hostId });
+}
+
+export function listAllPortForwards(): Promise<PortForwardRule[]> {
+  return invoke<PortForwardRule[]>('port_forward_list_all');
 }
 
 export function savePortForward(rule: PortForwardRule): Promise<PortForwardRule> {
@@ -54,6 +61,10 @@ export function setPortForwardEnabled(
 
 export function fetchPortForwardStates(hostId: number): Promise<RuleRuntime[]> {
   return invoke<RuleRuntime[]>('port_forward_states', { hostId });
+}
+
+export function fetchAllPortForwardStates(): Promise<ForwardStateMsg[]> {
+  return invoke<ForwardStateMsg[]>('port_forward_all_states');
 }
 
 /** 订阅规则状态事件（连接/断开/错误时后端广播），返回反订阅 */
