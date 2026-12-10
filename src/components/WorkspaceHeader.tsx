@@ -65,6 +65,8 @@ export function WorkspaceHeader({
                   ? t('liveTail.title')
                   : page === 'portForwards'
                     ? t('portForwardMgr.title')
+                    : page === 's3Browser'
+                      ? t('s3Browser.title')
                 : page === 'httpClient'
                   ? t('httpClient.title')
                   : page === 'hosts'

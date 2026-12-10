@@ -52,6 +52,7 @@ pub mod archive_editor;
 /// 主机快捷运维面板（端口/进程/Systemd/磁盘）
 pub mod server_ops;
 pub mod live_tail;
+pub mod s3_browser;
 /// 全量配置 AES-256-GCM 加密备份与迁移
 pub mod config_backup;
 /// 轻量 HTTP / REST 接口调试器
@@ -329,6 +330,13 @@ pub fn run() {
 	            server_ops::server_ops_jvm_diagnose,
 	            live_tail::live_tail_start,
 	            live_tail::live_tail_stop,
+	            s3_browser::s3_list_buckets,
+	            s3_browser::s3_list_objects,
+	            s3_browser::s3_preview_object,
+	            s3_browser::s3_download_object,
+	            s3_browser::s3_upload_pick_and_put,
+	            s3_browser::s3_delete_objects,
+	            s3_browser::s3_presign_url,
 	            config_backup::backup_pick_export_path,
 	            config_backup::backup_pick_import_path,
 	            config_backup::backup_export_encrypted,
