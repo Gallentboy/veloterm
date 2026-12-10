@@ -18,6 +18,7 @@ import { Terminal as XTerm } from '@xterm/xterm';
 import { useTranslation } from 'react-i18next';
 
 import { Modal } from '@/components/ui/modal';
+import { RangeSlider } from '@/components/ui/RangeSlider';
 import { Spinner } from '@/components/ui/spinner';
 import { writeClipboardText } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
@@ -188,14 +189,13 @@ export function CastPlayerModal({ recording, onClose }: CastPlayerModalProps) {
           <span className="font-mono text-ui-xs tabular-nums">
             {formatRecordElapsed(state.currentTime * 1000)} / {formatRecordElapsed(state.duration * 1000)}
           </span>
-          <input
-            type="range"
+          <RangeSlider
             min={0}
             max={Math.max(state.duration, 0.1)}
             step={0.05}
             value={Math.min(state.currentTime, state.duration)}
-            onChange={(e) => playerRef.current?.seek(Number(e.target.value))}
-            className="h-1.5 min-w-32 flex-1 accent-foreground"
+            onChange={(val) => playerRef.current?.seek(val)}
+            className="min-w-32 flex-1"
             aria-label={t('terminal.recording.player.progress')}
           />
           <div className="flex items-center rounded-lg border border-border">

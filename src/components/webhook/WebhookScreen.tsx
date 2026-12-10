@@ -23,7 +23,9 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { SelectMenu, type SelectMenuOption } from '@/components/ui/SelectMenu';
 import { Spinner } from '@/components/ui/spinner';
@@ -635,10 +637,12 @@ export function WebhookScreen() {
               )}
             />
             {status?.error && (
-              <span className="flex items-center gap-1.5 text-ui-xs text-destructive max-w-sm truncate" title={status.error}>
-                <AlertCircle className="size-3.5 shrink-0" />
-                <span>{status.error}</span>
-              </span>
+              <ControlHintTooltip title={status.error} side="top">
+                <span className="flex items-center gap-1.5 text-ui-xs text-destructive max-w-sm truncate">
+                  <AlertCircle className="size-3.5 shrink-0" />
+                  <span>{status.error}</span>
+                </span>
+              </ControlHintTooltip>
             )}
           </div>
         </div>
@@ -781,27 +785,31 @@ export function WebhookScreen() {
                       </div>
 
                       <div className="flex items-center justify-between text-ui-xs text-foreground-subtle font-mono pt-0.5">
-                        <span className="truncate pr-2" title={r.pathPattern}>{r.pathPattern}</span>
+                        <ControlHintTooltip title={r.pathPattern} side="top" delayMs={350} className="min-w-0 flex-1">
+                          <span className="block truncate pr-2">{r.pathPattern}</span>
+                        </ControlHintTooltip>
                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => handleCopyCurl(r, e)}
-                            className="p-1.5 rounded-md hover:bg-surface text-foreground-subtle hover:text-foreground transition-colors"
-                            title={t('webhook.copyCurl')}
-                          >
-                            {copiedId === r.id ? <Check className="size-3.5 text-terminal-green" /> : <Copy className="size-3.5" />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeletingRule(r);
-                            }}
-                            className="p-1.5 rounded-md hover:bg-destructive/10 text-foreground-subtle hover:text-destructive transition-colors"
-                            title={t('common.delete', { defaultValue: '删除' })}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
+                          <ControlHintTooltip title={t('webhook.copyCurl')} side="top" delayMs={350}>
+                            <button
+                              type="button"
+                              onClick={(e) => handleCopyCurl(r, e)}
+                              className="p-1.5 rounded-md hover:bg-surface text-foreground-subtle hover:text-foreground transition-colors"
+                            >
+                              {copiedId === r.id ? <Check className="size-3.5 text-terminal-green" /> : <Copy className="size-3.5" />}
+                            </button>
+                          </ControlHintTooltip>
+                          <ControlHintTooltip title={t('common.delete', { defaultValue: '删除' })} side="top" delayMs={350}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeletingRule(r);
+                              }}
+                              className="p-1.5 rounded-md hover:bg-destructive/10 text-foreground-subtle hover:text-destructive transition-colors"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          </ControlHintTooltip>
                         </div>
                       </div>
                     </div>
@@ -964,25 +972,29 @@ export function WebhookScreen() {
                         </div>
                         <div className="flex items-center gap-2">
                           {currentSteps.length > 1 && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleToggleAllStepsCollapse(currentSteps)}
-                              className="h-7.5 gap-1.5 px-2 text-ui-xs text-foreground-subtle hover:text-foreground"
+                            <ControlHintTooltip
                               title={
                                 currentSteps.every((s, i) => collapsedStepKeys[s.id || `step_${i}`])
                                   ? t('webhook.expandAllSteps', { defaultValue: '全部展开' })
                                   : t('webhook.collapseAllSteps', { defaultValue: '全部折叠' })
                               }
+                              side="top"
                             >
-                              <ChevronsUpDown className="size-3.5" />
-                              <span>
-                                {currentSteps.every((s, i) => collapsedStepKeys[s.id || `step_${i}`])
-                                  ? t('webhook.expandAllSteps', { defaultValue: '全部展开' })
-                                  : t('webhook.collapseAllSteps', { defaultValue: '全部折叠' })}
-                              </span>
-                            </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleToggleAllStepsCollapse(currentSteps)}
+                                className="h-7.5 gap-1.5 px-2 text-ui-xs text-foreground-subtle hover:text-foreground"
+                              >
+                                <ChevronsUpDown className="size-3.5" />
+                                <span>
+                                  {currentSteps.every((s, i) => collapsedStepKeys[s.id || `step_${i}`])
+                                    ? t('webhook.expandAllSteps', { defaultValue: '全部展开' })
+                                    : t('webhook.collapseAllSteps', { defaultValue: '全部折叠' })}
+                                </span>
+                              </Button>
+                            </ControlHintTooltip>
                           )}
                           <Button
                             type="button"
@@ -1074,49 +1086,53 @@ export function WebhookScreen() {
                                   className="flex items-center gap-1 shrink-0 ml-2"
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleMoveStep(idx, 'up')}
-                                    disabled={idx === 0}
-                                    className="size-7 p-0 text-foreground-subtle hover:text-foreground disabled:opacity-30"
-                                    title={t('webhook.moveUp', { defaultValue: '上移' })}
-                                  >
-                                    <ArrowUp className="size-3.5" />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleMoveStep(idx, 'down')}
-                                    disabled={idx === currentSteps.length - 1}
-                                    className="size-7 p-0 text-foreground-subtle hover:text-foreground disabled:opacity-30"
-                                    title={t('webhook.moveDown', { defaultValue: '下移' })}
-                                  >
-                                    <ArrowDown className="size-3.5" />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleDuplicateStep(idx)}
-                                    className="size-7 p-0 text-foreground-subtle hover:text-foreground"
-                                    title={t('webhook.duplicateStep', { defaultValue: '复制步骤' })}
-                                  >
-                                    <Copy className="size-3.5" />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleDeleteStep(idx)}
-                                    disabled={currentSteps.length <= 1}
-                                    className="size-7 p-0 text-destructive/80 hover:text-destructive hover:bg-destructive/10 disabled:opacity-30"
-                                    title={t('webhook.deleteStep', { defaultValue: '删除步骤' })}
-                                  >
-                                    <Trash2 className="size-3.5" />
-                                  </Button>
+                                  <ControlHintTooltip title={t('webhook.moveUp', { defaultValue: '上移' })} side="top">
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => handleMoveStep(idx, 'up')}
+                                      disabled={idx === 0}
+                                      className="size-7 p-0 text-foreground-subtle hover:text-foreground disabled:opacity-30"
+                                    >
+                                      <ArrowUp className="size-3.5" />
+                                    </Button>
+                                  </ControlHintTooltip>
+                                  <ControlHintTooltip title={t('webhook.moveDown', { defaultValue: '下移' })} side="top">
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => handleMoveStep(idx, 'down')}
+                                      disabled={idx === currentSteps.length - 1}
+                                      className="size-7 p-0 text-foreground-subtle hover:text-foreground disabled:opacity-30"
+                                    >
+                                      <ArrowDown className="size-3.5" />
+                                    </Button>
+                                  </ControlHintTooltip>
+                                  <ControlHintTooltip title={t('webhook.duplicateStep', { defaultValue: '复制步骤' })} side="top">
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => handleDuplicateStep(idx)}
+                                      className="size-7 p-0 text-foreground-subtle hover:text-foreground"
+                                    >
+                                      <Copy className="size-3.5" />
+                                    </Button>
+                                  </ControlHintTooltip>
+                                  <ControlHintTooltip title={t('webhook.deleteStep', { defaultValue: '删除步骤' })} side="top">
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => handleDeleteStep(idx)}
+                                      disabled={currentSteps.length <= 1}
+                                      className="size-7 p-0 text-destructive/80 hover:text-destructive hover:bg-destructive/10 disabled:opacity-30"
+                                    >
+                                      <Trash2 className="size-3.5" />
+                                    </Button>
+                                  </ControlHintTooltip>
                                 </div>
                               </div>
 
@@ -1185,12 +1201,10 @@ export function WebhookScreen() {
                                   {/* 流水线错误控制策略（仅多步骤时呈现） */}
                                   {isMultiStep && (
                                     <div className="flex items-center gap-2 pt-0.5">
-                                      <input
-                                        type="checkbox"
+                                      <Checkbox
                                         id={`continue_on_err_${step.id || idx}`}
                                         checked={Boolean(step.continueOnError)}
-                                        onChange={(e) => handleUpdateStep(idx, { continueOnError: e.target.checked })}
-                                        className="size-3.5 rounded border-border accent-foreground-subtle"
+                                        onChange={(checked) => handleUpdateStep(idx, { continueOnError: checked })}
                                       />
                                       <label
                                         htmlFor={`continue_on_err_${step.id || idx}`}
@@ -1378,22 +1392,26 @@ export function WebhookScreen() {
                 <RefreshCw className={cn('size-3.5', logsLoading && 'animate-spin')} />
                 <span>{t('common.refresh', { defaultValue: '刷新' })}</span>
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  if (logs.length > 0 || totalLogs > 0) {
-                    setClearingLogsConfirm(true);
-                  }
-                }}
-                disabled={logs.length === 0 && totalLogs === 0}
+              <ControlHintTooltip
                 title={logs.length === 0 && totalLogs === 0 ? t('webhook.emptyLogs') : t('webhook.clearLogs')}
-                className="h-8.5 gap-2 px-3 text-ui-xs text-destructive hover:bg-destructive/10"
+                side="top"
               >
-                <Trash2 className="size-3.5" />
-                <span>{t('webhook.clearLogs')}</span>
-              </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    if (logs.length > 0 || totalLogs > 0) {
+                      setClearingLogsConfirm(true);
+                    }
+                  }}
+                  disabled={logs.length === 0 && totalLogs === 0}
+                  className="h-8.5 gap-2 px-3 text-ui-xs text-destructive hover:bg-destructive/10"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>{t('webhook.clearLogs')}</span>
+                </Button>
+              </ControlHintTooltip>
             </div>
           </div>
 

@@ -15,7 +15,6 @@ import {
   type RelayConfig,
 } from '@/services/relayConfigService';
 import type { RelayTransport } from '@/hosts/types';
-import { cn } from '@/lib/utils';
 
 interface RelayFormResult {
   name: string;
@@ -157,12 +156,11 @@ export function RelaysScreen() {
                     </span>
                   );
                 return (
-                  <span
-                    className="max-w-56 shrink-0 truncate text-ui-xs text-destructive select-none"
-                    title={state.message}
-                  >
-                    {t('relays.testFailed')}
-                  </span>
+                  <ControlHintTooltip title={state.message} side="top" delayMs={350}>
+                    <span className="max-w-56 shrink-0 truncate text-ui-xs text-destructive select-none">
+                      {t('relays.testFailed')}
+                    </span>
+                  </ControlHintTooltip>
                 );
               })()}
               <span className="flex shrink-0 items-center gap-0.5">
@@ -315,15 +313,17 @@ function RelayFormDialog({
           </Button>
           <div className="flex-1" />
           {testResult ? (
-            <span
-              className={cn(
-                'mr-2 max-w-52 truncate text-ui-xs select-none',
-                testResult.ok ? 'text-primary' : 'text-destructive',
-              )}
-              title={testResult.ok ? undefined : testResult.message}
-            >
-              {testResult.ok ? t('relays.testOk', { ms: testResult.ms }) : t('relays.testFailed')}
-            </span>
+            testResult.ok ? (
+              <span className="mr-2 max-w-52 truncate text-ui-xs text-primary select-none">
+                {t('relays.testOk', { ms: testResult.ms })}
+              </span>
+            ) : (
+              <ControlHintTooltip title={testResult.message} side="top">
+                <span className="mr-2 max-w-52 truncate text-ui-xs text-destructive select-none">
+                  {t('relays.testFailed')}
+                </span>
+              </ControlHintTooltip>
+            )
           ) : null}
           <Button variant="ghost" size="lg" className="h-8 px-3 text-ui-base" onClick={onClose}>
             {t('common.cancel')}

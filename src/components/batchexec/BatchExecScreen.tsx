@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next';
 
 import { SafetyGuardModal } from '@/components/terminal/SafetyGuardModal';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Modal } from '@/components/ui/modal';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { useHostsStore } from '@/hosts/HostsProvider';
@@ -313,11 +314,9 @@ export function BatchExecScreen() {
         key={host.id}
         className="flex cursor-pointer select-none items-center gap-2 rounded-md px-1.5 py-1 hover:bg-hover"
       >
-        <input
-          type="checkbox"
+        <Checkbox
           checked={checked}
           onChange={() => toggleHost(host.id)}
-          className="size-3.5 accent-[var(--color-primary)]"
         />
         <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground">
           {host.name}
@@ -337,15 +336,10 @@ export function BatchExecScreen() {
       <div key={group.id} style={{ paddingLeft: depth * 12 }}>
         <label className="flex cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-hover">
           <ChevronRight className="size-3 shrink-0 text-foreground-subtlest" />
-          <input
-            type="checkbox"
+          <Checkbox
             checked={allSelected}
-            ref={(el) => {
-              // 三态：部分选中显示 indeterminate
-              if (el) el.indeterminate = !allSelected && ids.some((id) => selectedIds.has(id));
-            }}
+            indeterminate={!allSelected && ids.some((id) => selectedIds.has(id))}
             onChange={() => toggleGroup(group)}
-            className="size-3.5 accent-[var(--color-primary)]"
           />
           <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground-subtle">
             {group.name}
@@ -522,11 +516,9 @@ export function BatchExecScreen() {
               />
             </div>
             <label className="flex cursor-pointer select-none items-center gap-1 text-ui-xs text-foreground-subtle">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={onlyFailed}
-                onChange={(e) => setOnlyFailed(e.target.checked)}
-                className="size-3.5 accent-[var(--color-primary)]"
+                onChange={setOnlyFailed}
               />
               {t('batchExec.onlyFailed', '只看失败')}
             </label>

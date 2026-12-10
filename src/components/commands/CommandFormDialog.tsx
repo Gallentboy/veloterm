@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { MarkdownContent } from '@/components/ai/MarkdownContent';
 import { FormField, TextArea, TextInput } from '@/components/hosts/formFields';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Modal } from '@/components/ui/modal';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { cn } from '@/lib/utils';
@@ -168,11 +169,9 @@ export function CommandFormDialog({ node, onClose, onSave }: CommandFormDialogPr
       footer={
         <>
           <label className="mr-auto flex cursor-pointer items-center gap-1.5 select-none">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={isPinned}
-              onChange={(e) => setIsPinned(e.target.checked)}
-              className="accent-foreground"
+              onChange={setIsPinned}
             />
             <Pin className={cn('size-3.5', isPinned ? 'text-primary' : 'text-foreground-subtlest')} />
             <span className="text-ui-sm text-foreground-subtle">{t('commands.form.pin')}</span>

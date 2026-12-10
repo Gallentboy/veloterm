@@ -4,7 +4,9 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Modal } from '@/components/ui/modal';
+import { Radio } from '@/components/ui/Radio';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { Spinner } from '@/components/ui/spinner';
 import { FormField, PasswordInput, TextArea, TextInput } from '@/components/hosts/formFields';
@@ -294,12 +296,17 @@ function PasswordHistoryDialog({ hostId, onClose }: PasswordHistoryDialogProps) 
                 <span className="w-40 shrink-0 font-mono text-ui-xs text-foreground-subtle">
                   {formatReplacedAt(entry.replacedAt)}
                 </span>
-                <span
-                  className="min-w-0 flex-1 truncate font-mono text-ui-sm text-foreground"
-                  title={visible ? entry.password : undefined}
-                >
-                  {visible ? entry.password : PASSWORD_MASK}
-                </span>
+                {visible ? (
+                  <ControlHintTooltip title={entry.password} side="top" className="min-w-0 flex-1">
+                    <span className="block truncate font-mono text-ui-sm text-foreground">
+                      {entry.password}
+                    </span>
+                  </ControlHintTooltip>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-foreground">
+                    {PASSWORD_MASK}
+                  </span>
+                )}
                 <span className="shrink-0 rounded border border-border/60 bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle select-none">
                   {sourceLabel}
                 </span>
@@ -629,9 +636,7 @@ export function HostFormDialog({ node, isDuplicate = false, hosts, groups, onSav
                         : 'border-border hover:bg-surface-hover',
                     )}
                   >
-                    <input
-                      type="radio"
-                      name="auth-method"
+                    <Radio
                       checked={auth.method === method}
                       onChange={() => {
                         if (method === 'agent') {
@@ -642,7 +647,7 @@ export function HostFormDialog({ node, isDuplicate = false, hosts, groups, onSav
                           setAuth({ method: 'key', privateKey: '', passphrase: '' });
                         }
                       }}
-                      className="accent-foreground"
+                      aria-label={t(labelKey)}
                     />
                     <span className="text-ui-sm text-foreground select-none">{t(labelKey)}</span>
                     {method === 'agent' ? (
@@ -802,11 +807,10 @@ export function HostFormDialog({ node, isDuplicate = false, hosts, groups, onSav
                   : 'border-border hover:bg-surface-hover',
               )}
             >
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={relayEnabled}
-                onChange={(e) => setRelayEnabled(e.target.checked)}
-                className="mt-0.5 accent-foreground"
+                onChange={setRelayEnabled}
+                className="mt-0.5"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 select-none">
                 <span className="text-ui-sm text-foreground">
@@ -936,11 +940,10 @@ export function HostFormDialog({ node, isDuplicate = false, hosts, groups, onSav
                   : 'border-border hover:bg-surface-hover',
               )}
             >
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={allowInsecureAlgos}
-                onChange={(e) => setAllowInsecureAlgos(e.target.checked)}
-                className="mt-0.5 accent-foreground"
+                onChange={setAllowInsecureAlgos}
+                className="mt-0.5"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 select-none">
                 <span className="text-ui-sm text-foreground">
@@ -1049,11 +1052,9 @@ export function HostFormDialog({ node, isDuplicate = false, hosts, groups, onSav
                       key={option.id}
                       className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-surface-hover"
                     >
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={groupIds.includes(option.id)}
                         onChange={() => toggleGroup(option.id)}
-                        className="accent-foreground"
                       />
                       <span className="truncate text-ui-sm text-foreground select-none">
                         {option.path}
@@ -1096,11 +1097,10 @@ export function HostFormDialog({ node, isDuplicate = false, hosts, groups, onSav
             </FormField>
 
             <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/80 bg-surface/30 p-2.5 transition-colors hover:bg-surface/60">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={safetyGuardEnabled}
-                onChange={(e) => setSafetyGuardEnabled(e.target.checked)}
-                className="mt-0.5 accent-red-500"
+                onChange={setSafetyGuardEnabled}
+                className="mt-0.5"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 select-none">
                 <span className="text-ui-sm font-medium text-foreground">

@@ -31,6 +31,7 @@ import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Spinner } from '@/components/ui/spinner';
 import { MavenTree } from '@/components/maven/MavenTree';
 import { RepoCleanTab } from '@/components/maven/RepoCleanTab';
@@ -659,11 +660,10 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
               ).map(([value, setter, label, hint]) => (
                 <ControlHintTooltip key={label} title={hint} side="top" align="start">
                   <label className="flex cursor-pointer items-center gap-1.5 text-ui-xs text-foreground-subtle select-none hover:text-foreground">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={value}
-                      onChange={(e) => setter(e.target.checked)}
-                      className="size-3.5 accent-[var(--color-primary)]"
+                      onChange={setter}
+                      className="size-3.5"
                     />
                     {label}
                   </label>
@@ -1116,22 +1116,20 @@ function SearchTab() {
         <div className="mt-2 flex flex-wrap items-center gap-4">
           <ControlHintTooltip title={t('maven.checkJarHint')} side="top">
             <label className="flex cursor-pointer items-center gap-1.5 text-ui-xs text-foreground-subtle select-none hover:text-foreground">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={checkJar}
-                onChange={(e) => setCheckJar(e.target.checked)}
-                className="size-3.5 accent-[var(--color-primary)]"
+                onChange={setCheckJar}
+                className="size-3.5"
               />
               {t('maven.checkJar')}
             </label>
           </ControlHintTooltip>
           <ControlHintTooltip title={t('maven.versionsHint')} side="top">
             <label className="flex cursor-pointer items-center gap-1.5 text-ui-xs text-foreground-subtle select-none hover:text-foreground">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={versions}
-                onChange={(e) => setVersions(e.target.checked)}
-                className="size-3.5 accent-[var(--color-primary)]"
+                onChange={setVersions}
+                className="size-3.5"
               />
               {t('maven.versions')}
             </label>

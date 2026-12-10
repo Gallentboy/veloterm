@@ -14,6 +14,7 @@ import {
 import { memo, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { cn } from '@/lib/utils';
 
 export interface CertificateInfo {
@@ -184,9 +185,11 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
                   </span>
                 ) : null}
               </div>
-              <p className="truncate text-ui-xs text-foreground-subtle" title={currentCert.subjectFull}>
-                {currentCert.subjectFull}
-              </p>
+              <ControlHintTooltip title={currentCert.subjectFull} side="top" block>
+                <p className="truncate text-ui-xs text-foreground-subtle">
+                  {currentCert.subjectFull}
+                </p>
+              </ControlHintTooltip>
             </div>
           </div>
 
@@ -223,9 +226,11 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
             </div>
             <div className="min-w-0">
               <div className="text-foreground font-semibold truncate">{currentCert.issuerCn}</div>
-              <div className="text-foreground-subtle truncate text-[11px]" title={currentCert.issuerFull}>
-                {currentCert.issuerFull}
-              </div>
+              <ControlHintTooltip title={currentCert.issuerFull} side="top" block>
+                <div className="text-foreground-subtle truncate text-[11px]">
+                  {currentCert.issuerFull}
+                </div>
+              </ControlHintTooltip>
             </div>
           </div>
         </div>
@@ -249,14 +254,14 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
             </div>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {currentCert.sans.map((san, idx) => (
-                <span
-                  key={idx}
-                  onClick={() => void copyText(san, `san-${idx}`)}
-                  className="cursor-pointer rounded-md border border-border/60 bg-surface px-2 py-0.5 text-ui-xs text-foreground transition-colors hover:border-border-hover hover:bg-hover select-none"
-                  title="点击复制域名"
-                >
-                  {san}
-                </span>
+                <ControlHintTooltip key={idx} title="点击复制域名" side="top" delayMs={350}>
+                  <span
+                    onClick={() => void copyText(san, `san-${idx}`)}
+                    className="cursor-pointer rounded-md border border-border/60 bg-surface px-2 py-0.5 text-ui-xs text-foreground transition-colors hover:border-border-hover hover:bg-hover select-none"
+                  >
+                    {san}
+                  </span>
+                </ControlHintTooltip>
               ))}
             </div>
           </div>
@@ -285,33 +290,43 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
             <div className="flex items-center justify-between py-1.5 gap-2">
               <span className="text-foreground-subtle shrink-0">SHA-256 指纹:</span>
               <div className="flex items-center gap-1 min-w-0">
-                <span className="truncate text-foreground font-mono text-[11px]" title={currentCert.sha256Fingerprint}>
-                  {currentCert.sha256Fingerprint}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void copyText(currentCert.sha256Fingerprint, 'sha256')}
-                  className="shrink-0 p-1 text-foreground-subtle hover:text-foreground"
-                  title="复制 SHA-256"
-                >
-                  {copiedKey === 'sha256' ? <Check className="size-3 text-terminal-green" /> : <Copy className="size-3" />}
-                </button>
+                <div className="min-w-0">
+                  <ControlHintTooltip title={currentCert.sha256Fingerprint} side="top" block>
+                    <span className="block truncate text-foreground font-mono text-[11px]">
+                      {currentCert.sha256Fingerprint}
+                    </span>
+                  </ControlHintTooltip>
+                </div>
+                <ControlHintTooltip title="复制 SHA-256" side="top">
+                  <button
+                    type="button"
+                    onClick={() => void copyText(currentCert.sha256Fingerprint, 'sha256')}
+                    className="shrink-0 p-1 text-foreground-subtle hover:text-foreground"
+                  >
+                    {copiedKey === 'sha256' ? <Check className="size-3 text-terminal-green" /> : <Copy className="size-3" />}
+                  </button>
+                </ControlHintTooltip>
               </div>
             </div>
             <div className="flex items-center justify-between py-1.5 gap-2">
               <span className="text-foreground-subtle shrink-0">SHA-1 指纹:</span>
               <div className="flex items-center gap-1 min-w-0">
-                <span className="truncate text-foreground font-mono text-[11px]" title={currentCert.sha1Fingerprint}>
-                  {currentCert.sha1Fingerprint}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void copyText(currentCert.sha1Fingerprint, 'sha1')}
-                  className="shrink-0 p-1 text-foreground-subtle hover:text-foreground"
-                  title="复制 SHA-1"
-                >
-                  {copiedKey === 'sha1' ? <Check className="size-3 text-terminal-green" /> : <Copy className="size-3" />}
-                </button>
+                <div className="min-w-0">
+                  <ControlHintTooltip title={currentCert.sha1Fingerprint} side="top" block>
+                    <span className="block truncate text-foreground font-mono text-[11px]">
+                      {currentCert.sha1Fingerprint}
+                    </span>
+                  </ControlHintTooltip>
+                </div>
+                <ControlHintTooltip title="复制 SHA-1" side="top">
+                  <button
+                    type="button"
+                    onClick={() => void copyText(currentCert.sha1Fingerprint, 'sha1')}
+                    className="shrink-0 p-1 text-foreground-subtle hover:text-foreground"
+                  >
+                    {copiedKey === 'sha1' ? <Check className="size-3 text-terminal-green" /> : <Copy className="size-3" />}
+                  </button>
+                </ControlHintTooltip>
               </div>
             </div>
           </div>

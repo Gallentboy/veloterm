@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
@@ -125,53 +126,57 @@ export function ImagePreview({ imagePath, onConvertedFile, className }: ImagePre
           {naturalSize ? `${naturalSize.width} × ${naturalSize.height}` : ''}
         </span>
         <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="lg"
-            className="h-7 w-7 p-0"
-            disabled={loading || !!error || zoom <= ZOOM_MIN}
-            onClick={() => zoomBy(-ZOOM_STEP)}
-            aria-label={t('image.zoomOut')}
-            title={t('image.zoomOut')}
-          >
-            <Minus className="size-3.5" />
-          </Button>
+          <ControlHintTooltip title={t('image.zoomOut')} side="top">
+            <Button
+              variant="outline"
+              size="lg"
+              className="h-7 w-7 p-0"
+              disabled={loading || !!error || zoom <= ZOOM_MIN}
+              onClick={() => zoomBy(-ZOOM_STEP)}
+              aria-label={t('image.zoomOut')}
+            >
+              <Minus className="size-3.5" />
+            </Button>
+          </ControlHintTooltip>
           <span className="w-12 text-center font-mono text-ui-xs text-foreground select-none">
             {zoomPercent}%
           </span>
-          <Button
-            variant="outline"
-            size="lg"
-            className="h-7 w-7 p-0"
-            disabled={loading || !!error || zoom >= ZOOM_MAX}
-            onClick={() => zoomBy(ZOOM_STEP)}
-            aria-label={t('image.zoomIn')}
-            title={t('image.zoomIn')}
-          >
-            <Plus className="size-3.5" />
-          </Button>
-          <Button
-            variant="outline"
-            size="lg"
-            className="h-7 gap-1 px-2 text-ui-xs"
-            disabled={loading || !!error}
-            onClick={fitToWidth}
-            title={t('image.fitWidth')}
-          >
-            <Maximize2 className="size-3.5" />
-            {t('image.fitWidth')}
-          </Button>
-          <Button
-            variant="outline"
-            size="lg"
-            className="h-7 gap-1 px-2 text-ui-xs"
-            disabled={loading || !!error || zoom === 1}
-            onClick={resetZoom}
-            title={t('image.actualSize')}
-          >
-            <RotateCcw className="size-3.5" />
-            {t('image.actualSize')}
-          </Button>
+          <ControlHintTooltip title={t('image.zoomIn')} side="top">
+            <Button
+              variant="outline"
+              size="lg"
+              className="h-7 w-7 p-0"
+              disabled={loading || !!error || zoom >= ZOOM_MAX}
+              onClick={() => zoomBy(ZOOM_STEP)}
+              aria-label={t('image.zoomIn')}
+            >
+              <Plus className="size-3.5" />
+            </Button>
+          </ControlHintTooltip>
+          <ControlHintTooltip title={t('image.fitWidth')} side="top">
+            <Button
+              variant="outline"
+              size="lg"
+              className="h-7 gap-1 px-2 text-ui-xs"
+              disabled={loading || !!error}
+              onClick={fitToWidth}
+            >
+              <Maximize2 className="size-3.5" />
+              {t('image.fitWidth')}
+            </Button>
+          </ControlHintTooltip>
+          <ControlHintTooltip title={t('image.actualSize')} side="top">
+            <Button
+              variant="outline"
+              size="lg"
+              className="h-7 gap-1 px-2 text-ui-xs"
+              disabled={loading || !!error || zoom === 1}
+              onClick={resetZoom}
+            >
+              <RotateCcw className="size-3.5" />
+              {t('image.actualSize')}
+            </Button>
+          </ControlHintTooltip>
         </div>
       </div>
 

@@ -433,21 +433,22 @@ function DatabasePickerField({
           placeholder={placeholder ?? t('dbHosts.databasePlaceholder')}
           className="font-mono"
         />
-        <Button
-          variant="outline"
-          size="icon-sm"
-          className="size-8 shrink-0 rounded-md"
-          disabled={!canLoad || loading}
-          onClick={() => void load()}
-          aria-label={pickLabel ?? t('dbHosts.pickDatabase')}
-          title={pickLabel ?? t('dbHosts.pickDatabase')}
-        >
-          {loading ? (
-            <Spinner className="size-3.5" />
-          ) : (
-            <Database className="size-3.5" />
-          )}
-        </Button>
+        <ControlHintTooltip title={pickLabel ?? t('dbHosts.pickDatabase')} side="top">
+          <Button
+            variant="outline"
+            size="icon-sm"
+            className="size-8 shrink-0 rounded-md"
+            disabled={!canLoad || loading}
+            onClick={() => void load()}
+            aria-label={pickLabel ?? t('dbHosts.pickDatabase')}
+          >
+            {loading ? (
+              <Spinner className="size-3.5" />
+            ) : (
+              <Database className="size-3.5" />
+            )}
+          </Button>
+        </ControlHintTooltip>
       </div>
       {error ? (
         <span className="break-all text-ui-xs text-destructive">{error}</span>
@@ -871,35 +872,35 @@ function DbConnectionFormDialog({
             ).map((kind) => {
               const EngineIcon = ENGINE_ICONS[kind];
               return (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() => {
-                    setEngine(kind);
-                    setPort(String(ENGINE_DEFAULT_PORTS[kind]));
-                    // SQLite 无 TLS、Oracle 纯 Rust 驱动未实现 TCPS、ODBC
-                    // 加密由 DSN/驱动自带决定：切过去时把 SSL 归一为 disable，
-                    // 避免把 require 存进库
-                    if (kind === 'sqlite' || kind === 'oracle' || kind === 'odbc') setSslMode('disable');
-                    // 切到 oceanbase 时归一化租户模式（null → 'mysql'，已选则保留）；
-                    // 切离时不清空——buildRecord 按 engine 门控，非 oceanbase 恒 null
-                    if (kind === 'oceanbase') {
-                      setMode((cur) => (cur === 'oracle' ? 'oracle' : 'mysql'));
-                    }
-                  }}
-                  className={cn(
-                    'flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-ui-xs transition-colors',
-                    engine === kind
-                      ? 'border-primary/60 bg-primary/10 font-semibold text-foreground'
-                      : 'border-border/70 text-foreground-subtle hover:bg-hover hover:text-foreground',
-                  )}
-                  title={ENGINE_LABELS[kind]}
-                >
-                  <EngineIcon
-                    className={cn('size-3.5 shrink-0', ENGINE_COLORS[kind])}
-                  />
-                  {ENGINE_LABELS[kind]}
-                </button>
+                <ControlHintTooltip key={kind} title={ENGINE_LABELS[kind]} side="top">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEngine(kind);
+                      setPort(String(ENGINE_DEFAULT_PORTS[kind]));
+                      // SQLite 无 TLS、Oracle 纯 Rust 驱动未实现 TCPS、ODBC
+                      // 加密由 DSN/驱动自带决定：切过去时把 SSL 归一为 disable，
+                      // 避免把 require 存进库
+                      if (kind === 'sqlite' || kind === 'oracle' || kind === 'odbc') setSslMode('disable');
+                      // 切到 oceanbase 时归一化租户模式（null → 'mysql'，已选则保留）；
+                      // 切离时不清空——buildRecord 按 engine 门控，非 oceanbase 恒 null
+                      if (kind === 'oceanbase') {
+                        setMode((cur) => (cur === 'oracle' ? 'oracle' : 'mysql'));
+                      }
+                    }}
+                    className={cn(
+                      'flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1.5 text-ui-xs transition-colors',
+                      engine === kind
+                        ? 'border-primary/60 bg-primary/10 font-semibold text-foreground'
+                        : 'border-border/70 text-foreground-subtle hover:bg-hover hover:text-foreground',
+                    )}
+                  >
+                    <EngineIcon
+                      className={cn('size-3.5 shrink-0', ENGINE_COLORS[kind])}
+                    />
+                    {ENGINE_LABELS[kind]}
+                  </button>
+                </ControlHintTooltip>
               );
             })}
           </div>
@@ -1116,22 +1117,23 @@ function DbConnectionFormDialog({
                   placeholder={t('dbHosts.dbPathPlaceholder')}
                   className="font-mono"
                 />
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  className="size-8 shrink-0 rounded-md"
-                  onClick={() => {
-                    void sqliteFilePick()
-                      .then((picked) => {
-                        if (picked) setDbPath(picked);
-                      })
-                      .catch(() => undefined);
-                  }}
-                  aria-label={t('dbHosts.dbPathBrowse')}
-                  title={t('dbHosts.dbPathPickTitle')}
-                >
-                  <FolderOpen className="size-3.5" />
-                </Button>
+                <ControlHintTooltip title={t('dbHosts.dbPathPickTitle')} side="top">
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    className="size-8 shrink-0 rounded-md"
+                    onClick={() => {
+                      void sqliteFilePick()
+                        .then((picked) => {
+                          if (picked) setDbPath(picked);
+                        })
+                        .catch(() => undefined);
+                    }}
+                    aria-label={t('dbHosts.dbPathBrowse')}
+                  >
+                    <FolderOpen className="size-3.5" />
+                  </Button>
+                </ControlHintTooltip>
               </div>
             </FormField>
 

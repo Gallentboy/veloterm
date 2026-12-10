@@ -33,6 +33,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { createPortal } from 'react-dom';
 
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import {
   CellTooltipPortal,
   useCellTooltip,
@@ -251,24 +252,25 @@ export const DataTable = memo(function DataTable({
           className="h-6 w-32 rounded-md border border-border/60 bg-background px-2 text-ui-xs text-foreground outline-none transition-all focus:w-44 focus:border-border"
         />
       </div>
-      <button
-        type="button"
-        onClick={handleCopy}
-        className="flex items-center gap-1 rounded-md border border-border/60 bg-background px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
-        title={t('files.copyTable', '复制表格')}
-      >
-        {copied ? (
-          <>
-            <Check className="size-3 text-terminal-green" />
-            <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
-          </>
-        ) : (
-          <>
-            <Copy className="size-3" />
-            <span>{t('files.copyTable', '复制表格')}</span>
-          </>
-        )}
-      </button>
+      <ControlHintTooltip title={t('files.copyTable', '复制表格')} side="top">
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="flex items-center gap-1 rounded-md border border-border/60 bg-background px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
+        >
+          {copied ? (
+            <>
+              <Check className="size-3 text-terminal-green" />
+              <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
+            </>
+          ) : (
+            <>
+              <Copy className="size-3" />
+              <span>{t('files.copyTable', '复制表格')}</span>
+            </>
+          )}
+        </button>
+      </ControlHintTooltip>
     </>
   );
 

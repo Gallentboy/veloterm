@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, FileSpreadsheet, Search, 
 import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { CellTooltipPortal, useCellTooltip } from '@/components/files/CellTooltip';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
@@ -342,24 +343,28 @@ export const ExcelPreview = memo(function ExcelPreview({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          onClick={handleCopyTable}
-          className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+        <ControlHintTooltip
           title={copied ? t('files.copied', '已复制') : t('files.copyTable', '复制表格数据')}
+          side="top"
         >
-          {copied ? (
-            <>
-              <Check className="size-3 text-terminal-green" />
-              <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
-            </>
-          ) : (
-            <>
-              <Copy className="size-3" />
-              <span>{t('files.copyTable', '复制数据')}</span>
-            </>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={handleCopyTable}
+            className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+          >
+            {copied ? (
+              <>
+                <Check className="size-3 text-terminal-green" />
+                <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                <span>{t('files.copyTable', '复制数据')}</span>
+              </>
+            )}
+          </button>
+        </ControlHintTooltip>
       </div>
 
       {/* 中部表格内容区 */}
@@ -498,20 +503,20 @@ export const ExcelPreview = memo(function ExcelPreview({
           {workbookInfo.sheetNames.map((name) => {
             const isActive = name === activeSheet;
             return (
-              <button
-                key={name}
-                type="button"
-                onClick={() => setActiveSheet(name)}
-                className={cn(
-                  'flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-ui-xs transition-colors border select-none',
-                  isActive
-                    ? 'bg-selected font-medium text-foreground border-border shadow-xs'
-                    : 'text-foreground-subtle border-transparent hover:bg-hover hover:text-foreground',
-                )}
-                title={name}
-              >
-                <span className="max-w-[160px] truncate">{name}</span>
-              </button>
+              <ControlHintTooltip key={name} title={name} side="top" delayMs={350}>
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet(name)}
+                  className={cn(
+                    'flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-ui-xs transition-colors border select-none',
+                    isActive
+                      ? 'bg-selected font-medium text-foreground border-border shadow-xs'
+                      : 'text-foreground-subtle border-transparent hover:bg-hover hover:text-foreground',
+                  )}
+                >
+                  <span className="max-w-[160px] truncate">{name}</span>
+                </button>
+              </ControlHintTooltip>
             );
           })}
         </div>

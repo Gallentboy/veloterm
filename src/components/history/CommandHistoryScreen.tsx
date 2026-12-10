@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { Spinner } from '@/components/ui/spinner';
@@ -372,12 +373,10 @@ export function CommandHistoryScreen() {
             options={hostFilterOptions}
           />
         </div>
-        <label className="flex items-center gap-1.5 text-ui-sm text-foreground select-none">
-          <input
-            type="checkbox"
+        <label className="flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground select-none">
+          <Checkbox
             checked={onlyFailed}
-            onChange={(e) => setOnlyFailed(e.target.checked)}
-            className="accent-foreground"
+            onChange={setOnlyFailed}
           />
           {t('commandHistory.onlyFailed')}
         </label>
@@ -432,26 +431,28 @@ export function CommandHistoryScreen() {
               <span className="w-40 shrink-0 font-mono text-ui-xs text-foreground-subtle select-none">
                 {formatTime(row.createdAt)}
               </span>
-              <span className="w-28 shrink-0 truncate text-ui-sm text-foreground-subtle" title={hostOf(row.hostId)}>
-                {hostOf(row.hostId)}
-              </span>
-              <span
-                className="min-w-0 flex-1 truncate font-mono text-ui-sm text-foreground"
-                title={row.command}
-              >
-                {row.command}
-              </span>
-              <span
-                title={t('commandHistory.exitCode')}
-                className={cn(
-                  'shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-ui-xs select-none',
-                  row.exitCode !== 0
-                    ? 'border-destructive/30 bg-destructive/10 text-destructive'
-                    : 'border-border/60 bg-surface text-foreground-subtlest',
-                )}
-              >
-                {row.exitCode}
-              </span>
+              <ControlHintTooltip title={hostOf(row.hostId)} side="top" delayMs={350} className="w-28 shrink-0">
+                <span className="block truncate text-ui-sm text-foreground-subtle">
+                  {hostOf(row.hostId)}
+                </span>
+              </ControlHintTooltip>
+              <ControlHintTooltip title={row.command} side="top" delayMs={350} className="min-w-0 flex-1">
+                <span className="block truncate font-mono text-ui-sm text-foreground">
+                  {row.command}
+                </span>
+              </ControlHintTooltip>
+              <ControlHintTooltip title={t('commandHistory.exitCode')} side="top" delayMs={350}>
+                <span
+                  className={cn(
+                    'shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-ui-xs select-none',
+                    row.exitCode !== 0
+                      ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                      : 'border-border/60 bg-surface text-foreground-subtlest',
+                  )}
+                >
+                  {row.exitCode}
+                </span>
+              </ControlHintTooltip>
             </div>
           ))
         )}

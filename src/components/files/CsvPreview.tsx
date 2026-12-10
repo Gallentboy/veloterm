@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Copy, Check, Search, X } from 'lucide-react';
 import React, { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { CellTooltipPortal, useCellTooltip } from '@/components/files/CellTooltip';
 import { cn } from '@/lib/utils';
 
@@ -262,24 +263,28 @@ export const CsvPreview = memo(function CsvPreview({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={handleCopyTable}
-          className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+        <ControlHintTooltip
           title={copied ? t('files.copied', '已复制') : t('files.copyTable', '复制表格数据')}
+          side="top"
         >
-          {copied ? (
-            <>
-              <Check className="size-3 text-terminal-green" />
-              <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
-            </>
-          ) : (
-            <>
-              <Copy className="size-3" />
-              <span>{t('files.copyTable', '复制数据')}</span>
-            </>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={handleCopyTable}
+            className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+          >
+            {copied ? (
+              <>
+                <Check className="size-3 text-terminal-green" />
+                <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                <span>{t('files.copyTable', '复制数据')}</span>
+              </>
+            )}
+          </button>
+        </ControlHintTooltip>
       </div>
 
       {/* 表格容器 */}

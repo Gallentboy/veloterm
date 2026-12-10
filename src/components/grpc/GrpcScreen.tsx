@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Network, Pencil, Play, Plus, SearchCheck, Settings2, Table2, Trash2, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Modal } from '@/components/ui/modal';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { Spinner } from '@/components/ui/spinner';
@@ -173,14 +174,15 @@ export function GrpcScreen() {
               </button>
             </div>
           ))}
-          <button
-            type="button"
-            className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-            onClick={() => addTab()}
-            title={t('grpc.newTab')}
-          >
-            <Plus className="size-4" />
-          </button>
+          <ControlHintTooltip title={t('grpc.newTab')} side="top">
+            <button
+              type="button"
+              className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+              onClick={() => addTab()}
+            >
+              <Plus className="size-4" />
+            </button>
+          </ControlHintTooltip>
         </div>
       </div>
 
@@ -546,12 +548,10 @@ function GrpcSessionView({ initialSeed }: { initialSeed?: GrpcCallSeed | null })
 
           {/* TLS 区块：只能从配置库下拉选择，要用先保存 */}
           <div className="flex flex-col gap-2.5 rounded-lg border border-border/60 p-3">
-            <label className="flex items-center gap-1.5 text-ui-sm text-foreground select-none">
-              <input
-                type="checkbox"
+            <label className="flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground select-none">
+              <Checkbox
                 checked={tlsEnabled}
-                onChange={(e) => setTlsEnabled(e.target.checked)}
-                className="accent-foreground"
+                onChange={setTlsEnabled}
               />
               {t('grpc.tlsTitle')}
             </label>
@@ -865,9 +865,11 @@ function MethodsPickerModal({
                     </span>
                   ) : null}
                 </span>
-                <span className="truncate font-mono text-ui-xs text-foreground-subtle" title={`${m.inputType} → ${m.outputType}`}>
-                  {m.inputType} → {m.outputType}
-                </span>
+                <ControlHintTooltip title={`${m.inputType} → ${m.outputType}`} side="top" delayMs={350} block>
+                  <span className="block truncate font-mono text-ui-xs text-foreground-subtle">
+                    {m.inputType} → {m.outputType}
+                  </span>
+                </ControlHintTooltip>
               </button>
             ))
           )}

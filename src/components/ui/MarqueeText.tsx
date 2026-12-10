@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { cn } from '@/lib/utils';
 
 interface MarqueeTextProps {
@@ -39,16 +40,22 @@ export function MarqueeText({ text, className, titleSuffix }: MarqueeTextProps) 
   };
 
   return (
-    <div
-      ref={containerRef}
-      className={cn('marquee-text min-w-0', className)}
-      onMouseEnter={start}
-      onMouseLeave={stop}
+    <ControlHintTooltip
       title={titleSuffix ? `${text} ${titleSuffix}` : text}
+      block
+      delayMs={350}
+      side="top"
     >
-      <span ref={innerRef} className="marquee-text-inner inline-block">
-        {text}
-      </span>
-    </div>
+      <div
+        ref={containerRef}
+        className={cn('marquee-text min-w-0', className)}
+        onMouseEnter={start}
+        onMouseLeave={stop}
+      >
+        <span ref={innerRef} className="marquee-text-inner inline-block">
+          {text}
+        </span>
+      </div>
+    </ControlHintTooltip>
   );
 }

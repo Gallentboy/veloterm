@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
 import { Modal } from '@/components/ui/modal';
+import { Checkbox } from '@/components/ui/Checkbox';
 
 interface AiProviderDialogProps {
   /** 编辑时传入；新建为 null */
@@ -282,15 +283,17 @@ export function AiProviderDialog({ node, onSave, onClose }: AiProviderDialogProp
           </div>
         </FormField>
 
-        <label className="flex cursor-pointer items-center gap-2 select-none">
-          <input
-            type="checkbox"
+        <div
+          className="flex cursor-pointer items-center gap-2 select-none"
+          onClick={() => setIsDefault((v) => !v)}
+        >
+          <Checkbox
             checked={isDefault}
-            onChange={(e) => setIsDefault(e.target.checked)}
-            className="accent-foreground"
+            onChange={setIsDefault}
+            onClick={(e) => e.stopPropagation()}
           />
           <span className="text-ui-sm text-foreground">{t('ai.provider.isDefault')}</span>
-        </label>
+        </div>
 
         {error && <p className="text-ui-sm text-destructive">{error}</p>}
       </div>

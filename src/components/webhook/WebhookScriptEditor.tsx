@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { setupMonacoEnvironment } from '@/editor/monacoEnvironment';
 import { initMonacoTheme, VELOTERM_MONACO_THEME } from '@/editor/monacoTheme';
 import { attachFindReplaceCommands, handleEditorKeyDownCapture } from '@/editor/findReplace';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -227,33 +228,36 @@ export const WebhookScriptEditor = memo(function WebhookScriptEditor({
           </span>
           <span className="text-border">|</span>
           {/* 快捷插值提示按钮 */}
-          <button
-            type="button"
-            onClick={() => handleInsertTemplate('const { method, path, bodyJson } = webhook.req;\n')}
-            className="flex items-center gap-1 text-[10px] text-foreground-subtlest hover:text-foreground transition-colors"
-            title={t('webhook.insertReqSnippet', { defaultValue: '插入请求解构' })}
-          >
-            <Sparkles className="size-2.5 text-terminal-blue" />
-            <span>+ webhook.req</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertTemplate('const prevData = webhook.prev?.data;\n')}
-            className="flex items-center gap-1 text-[10px] text-foreground-subtlest hover:text-foreground transition-colors"
-            title={t('webhook.insertPrevSnippet', { defaultValue: '插入前一步数据' })}
-          >
-            <Sparkles className="size-2.5 text-terminal-green" />
-            <span>+ webhook.prev</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertTemplate('return { success: true, timestamp: Date.now() };\n')}
-            className="flex items-center gap-1 text-[10px] text-foreground-subtlest hover:text-foreground transition-colors"
-            title={t('webhook.insertReturnSnippet', { defaultValue: '返回供后续步骤消费的对象' })}
-          >
-            <Sparkles className="size-2.5 text-terminal-yellow" />
-            <span>+ return data</span>
-          </button>
+          <ControlHintTooltip title={t('webhook.insertReqSnippet', { defaultValue: '插入请求解构' })} side="top">
+            <button
+              type="button"
+              onClick={() => handleInsertTemplate('const { method, path, bodyJson } = webhook.req;\n')}
+              className="flex items-center gap-1 text-[10px] text-foreground-subtlest hover:text-foreground transition-colors"
+            >
+              <Sparkles className="size-2.5 text-terminal-blue" />
+              <span>+ webhook.req</span>
+            </button>
+          </ControlHintTooltip>
+          <ControlHintTooltip title={t('webhook.insertPrevSnippet', { defaultValue: '插入前一步数据' })} side="top">
+            <button
+              type="button"
+              onClick={() => handleInsertTemplate('const prevData = webhook.prev?.data;\n')}
+              className="flex items-center gap-1 text-[10px] text-foreground-subtlest hover:text-foreground transition-colors"
+            >
+              <Sparkles className="size-2.5 text-terminal-green" />
+              <span>+ webhook.prev</span>
+            </button>
+          </ControlHintTooltip>
+          <ControlHintTooltip title={t('webhook.insertReturnSnippet', { defaultValue: '返回供后续步骤消费的对象' })} side="top">
+            <button
+              type="button"
+              onClick={() => handleInsertTemplate('return { success: true, timestamp: Date.now() };\n')}
+              className="flex items-center gap-1 text-[10px] text-foreground-subtlest hover:text-foreground transition-colors"
+            >
+              <Sparkles className="size-2.5 text-terminal-yellow" />
+              <span>+ return data</span>
+            </button>
+          </ControlHintTooltip>
         </div>
 
         <div className="flex items-center gap-1.5">

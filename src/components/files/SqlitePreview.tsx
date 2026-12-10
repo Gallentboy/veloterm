@@ -14,6 +14,7 @@ import {
 import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { CellTooltipPortal, useCellTooltip } from '@/components/files/CellTooltip';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
@@ -291,24 +292,25 @@ export const SqlitePreview = memo(function SqlitePreview({
           </div>
 
           {/* 复制数据按钮 */}
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
-            title={t('files.copyTable')}
-          >
-            {copied ? (
-              <>
-                <Check className="size-3 text-terminal-green" />
-                <span className="text-terminal-green">{t('files.copied')}</span>
-              </>
-            ) : (
-              <>
-                <Copy className="size-3" />
-                <span>{t('files.copyTable')}</span>
-              </>
-            )}
-          </button>
+          <ControlHintTooltip title={t('files.copyTable')} side="top">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
+            >
+              {copied ? (
+                <>
+                  <Check className="size-3 text-terminal-green" />
+                  <span className="text-terminal-green">{t('files.copied')}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3" />
+                  <span>{t('files.copyTable')}</span>
+                </>
+              )}
+            </button>
+          </ControlHintTooltip>
         </div>
 
         {/* 查询报错反馈 */}

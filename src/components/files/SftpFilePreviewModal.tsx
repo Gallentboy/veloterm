@@ -2,6 +2,7 @@ import { AlertCircle, Binary, BookOpen, Code2, Eye, FileJson, Pencil, PencilOff,
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as monaco from 'monaco-editor';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { PdfRemotePreview } from '@/components/files/PdfRemotePreview';
@@ -447,45 +448,39 @@ export function SftpFilePreviewModal(props: SftpFilePreviewModalProps) {
             {!editing && !isBinaryPreview && (baseline !== null || isBinaryFile || isLog) ? (
               <div className="flex items-center rounded-lg border border-border/70 bg-surface/50 p-0.5 text-ui-xs mr-1">
                 {isCert ? (
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('cert')}
-                    className={cn(
-                      'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
-                      viewMode === 'cert'
-                        ? 'bg-selected text-foreground font-medium shadow-xs'
-                        : 'text-foreground-subtle hover:text-foreground',
-                    )}
-                    title={t('files.previewCert')}
-                  >
-                    <ShieldCheck className="size-3 text-terminal-blue" />
-                    <span>{t('files.previewCert')}</span>
-                  </button>
+                  <ControlHintTooltip title={t('files.previewCert')} side="top">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('cert')}
+                      className={cn(
+                        'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
+                        viewMode === 'cert'
+                          ? 'bg-selected text-foreground font-medium shadow-xs'
+                          : 'text-foreground-subtle hover:text-foreground',
+                      )}
+                    >
+                      <ShieldCheck className="size-3 text-terminal-blue" />
+                      <span>{t('files.previewCert')}</span>
+                    </button>
+                  </ControlHintTooltip>
                 ) : isLog ? (
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('log')}
-                    className={cn(
-                      'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
-                      viewMode === 'log'
-                        ? 'bg-selected text-foreground font-medium shadow-xs'
-                        : 'text-foreground-subtle hover:text-foreground',
-                    )}
-                    title={t('files.previewLog')}
-                  >
-                    <ScrollText className="size-3 text-terminal-green" />
-                    <span>{t('files.previewLog')}</span>
-                  </button>
+                  <ControlHintTooltip title={t('files.previewLog')} side="top">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('log')}
+                      className={cn(
+                        'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
+                        viewMode === 'log'
+                          ? 'bg-selected text-foreground font-medium shadow-xs'
+                          : 'text-foreground-subtle hover:text-foreground',
+                      )}
+                    >
+                      <ScrollText className="size-3 text-terminal-green" />
+                      <span>{t('files.previewLog')}</span>
+                    </button>
+                  </ControlHintTooltip>
                 ) : hasCustomPreview && !isBinaryFile ? (
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('preview')}
-                    className={cn(
-                      'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
-                      viewMode === 'preview'
-                        ? 'bg-selected text-foreground font-medium shadow-xs'
-                        : 'text-foreground-subtle hover:text-foreground',
-                    )}
+                  <ControlHintTooltip
                     title={
                       isCsv
                         ? t('files.previewTable')
@@ -493,55 +488,69 @@ export function SftpFilePreviewModal(props: SftpFilePreviewModalProps) {
                         ? t('files.previewJson')
                         : t('files.previewRendered')
                     }
+                    side="top"
                   >
-                    {isCsv ? (
-                      <Table className="size-3" />
-                    ) : isJson ? (
-                      <FileJson className="size-3" />
-                    ) : (
-                      <BookOpen className="size-3" />
-                    )}
-                    <span>
-                      {isCsv
-                        ? t('files.previewTable')
-                        : isJson
-                        ? t('files.previewJson')
-                        : t('files.previewRendered')}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('preview')}
+                      className={cn(
+                        'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
+                        viewMode === 'preview'
+                          ? 'bg-selected text-foreground font-medium shadow-xs'
+                          : 'text-foreground-subtle hover:text-foreground',
+                      )}
+                    >
+                      {isCsv ? (
+                        <Table className="size-3" />
+                      ) : isJson ? (
+                        <FileJson className="size-3" />
+                      ) : (
+                        <BookOpen className="size-3" />
+                      )}
+                      <span>
+                        {isCsv
+                          ? t('files.previewTable')
+                          : isJson
+                          ? t('files.previewJson')
+                          : t('files.previewRendered')}
+                      </span>
+                    </button>
+                  </ControlHintTooltip>
                 ) : null}
 
                 {!isBinaryFile ? (
+                  <ControlHintTooltip title={t('files.previewSource')} side="top">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('source')}
+                      className={cn(
+                        'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
+                        viewMode === 'source'
+                          ? 'bg-selected text-foreground font-medium shadow-xs'
+                          : 'text-foreground-subtle hover:text-foreground',
+                      )}
+                    >
+                      <Code2 className="size-3" />
+                      <span>{t('files.previewSource')}</span>
+                    </button>
+                  </ControlHintTooltip>
+                ) : null}
+
+                <ControlHintTooltip title={t('files.previewHex')} side="top">
                   <button
                     type="button"
-                    onClick={() => setViewMode('source')}
+                    onClick={() => setViewMode('hex')}
                     className={cn(
                       'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
-                      viewMode === 'source'
+                      viewMode === 'hex'
                         ? 'bg-selected text-foreground font-medium shadow-xs'
                         : 'text-foreground-subtle hover:text-foreground',
                     )}
-                    title={t('files.previewSource')}
                   >
-                    <Code2 className="size-3" />
-                    <span>{t('files.previewSource')}</span>
+                    <Binary className="size-3" />
+                    <span>{t('files.previewHex')}</span>
                   </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  onClick={() => setViewMode('hex')}
-                  className={cn(
-                    'flex items-center gap-1 rounded-md px-2 py-0.5 transition-colors',
-                    viewMode === 'hex'
-                      ? 'bg-selected text-foreground font-medium shadow-xs'
-                      : 'text-foreground-subtle hover:text-foreground',
-                  )}
-                  title={t('files.previewHex')}
-                >
-                  <Binary className="size-3" />
-                  <span>{t('files.previewHex')}</span>
-                </button>
+                </ControlHintTooltip>
               </div>
             ) : null}
 

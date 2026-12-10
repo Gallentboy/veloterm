@@ -11,6 +11,7 @@ import {
 import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 
@@ -381,50 +382,56 @@ export const LogViewer = memo(function LogViewer({
           </span>
 
           {/* 实时追随开关 (Tail -f) */}
-          <button
-            type="button"
-            onClick={() => setFollow(!follow)}
-            className={cn(
-              'flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition-colors',
-              follow
-                ? 'border-terminal-green/50 bg-terminal-green/10 text-terminal-green font-medium'
-                : 'border-border/70 bg-background text-foreground-subtle hover:text-foreground',
-            )}
+          <ControlHintTooltip
             title={follow ? t('files.followMode') + ' (ON)' : t('files.followMode') + ' (OFF)'}
+            side="top"
           >
-            <Radio className={cn('size-3', follow ? 'animate-pulse text-terminal-green' : '')} />
-            <span>{t('files.followMode')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setFollow(!follow)}
+              className={cn(
+                'flex items-center gap-1.5 rounded-md border px-2.5 py-1 transition-colors',
+                follow
+                  ? 'border-terminal-green/50 bg-terminal-green/10 text-terminal-green font-medium'
+                  : 'border-border/70 bg-background text-foreground-subtle hover:text-foreground',
+              )}
+            >
+              <Radio className={cn('size-3', follow ? 'animate-pulse text-terminal-green' : '')} />
+              <span>{t('files.followMode')}</span>
+            </button>
+          </ControlHintTooltip>
 
           {/* 清屏 */}
-          <button
-            type="button"
-            onClick={handleClear}
-            className="rounded p-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
-            title={t('files.clearScreen')}
-          >
-            <Trash2 className="size-3.5" />
-          </button>
+          <ControlHintTooltip title={t('files.clearScreen')} side="top">
+            <button
+              type="button"
+              onClick={handleClear}
+              className="rounded p-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          </ControlHintTooltip>
 
           {/* 复制 */}
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="flex items-center gap-1 rounded border border-border/70 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
-            title={copied ? t('files.copied') : t('files.copyContent')}
-          >
-            {copied ? (
-              <>
-                <Check className="size-3 text-terminal-green" />
-                <span className="text-terminal-green">{t('files.copied')}</span>
-              </>
-            ) : (
-              <>
-                <Copy className="size-3" />
-                <span>{t('files.copyContent')}</span>
-              </>
-            )}
-          </button>
+          <ControlHintTooltip title={copied ? t('files.copied') : t('files.copyContent')} side="top">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex items-center gap-1 rounded border border-border/70 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
+            >
+              {copied ? (
+                <>
+                  <Check className="size-3 text-terminal-green" />
+                  <span className="text-terminal-green">{t('files.copied')}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3" />
+                  <span>{t('files.copyContent')}</span>
+                </>
+              )}
+            </button>
+          </ControlHintTooltip>
         </div>
       </div>
 

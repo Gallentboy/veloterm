@@ -2,6 +2,7 @@ import { Check, Copy } from 'lucide-react';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { cn } from '@/lib/utils';
 
 export interface CellTooltipAnchor {
@@ -128,24 +129,28 @@ export const CellTooltipPortal = memo(function CellTooltipPortal({
     >
       <div className="flex items-center justify-between border-b border-border/50 pb-1 mb-1 text-[11px] text-foreground-subtle select-none">
         <span className="font-sans font-medium">完整内容</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-foreground-subtle hover:bg-surface hover:text-foreground transition-colors"
+        <ControlHintTooltip
           title={copied ? t('files.copied', '已复制') : t('files.copyCode', '复制')}
+          side="top"
         >
-          {copied ? (
-            <>
-              <Check className="size-3 text-terminal-green" />
-              <span className="text-terminal-green text-[10px]">{t('files.copied', '已复制')}</span>
-            </>
-          ) : (
-            <>
-              <Copy className="size-3" />
-              <span className="text-[10px]">{t('files.copyCode', '复制')}</span>
-            </>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-foreground-subtle hover:bg-surface hover:text-foreground transition-colors"
+          >
+            {copied ? (
+              <>
+                <Check className="size-3 text-terminal-green" />
+                <span className="text-terminal-green text-[10px]">{t('files.copied', '已复制')}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                <span className="text-[10px]">{t('files.copyCode', '复制')}</span>
+              </>
+            )}
+          </button>
+        </ControlHintTooltip>
       </div>
       <div className="scrollbar-slim overflow-y-auto max-h-40 break-all whitespace-pre-wrap leading-relaxed text-foreground select-text pr-1">
         {anchor.text}

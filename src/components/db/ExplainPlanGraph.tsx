@@ -24,6 +24,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { ChevronsDownUp, ChevronsUpDown, ListTree, Network } from 'lucide-react';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import type { DbExplainPlan, DbPlanNode } from '@/services/dbConnectionsService';
 import { cn } from '@/lib/utils';
 
@@ -127,18 +128,23 @@ function TreeLine({
     <div className="whitespace-pre">
       <span className="text-foreground-subtlest select-none">{prefix + connector}</span>
       {kids.length > 0 ? (
-        <button
-          type="button"
-          onClick={() => onToggle(node.id)}
-          className="cursor-pointer px-0.5 text-foreground-subtle hover:text-foreground"
+        <ControlHintTooltip
           title={
             isCollapsed
               ? t('db.explainExpandHint', { count: kids.length })
               : t('db.explainCollapseHint')
           }
+          side="top"
+          delayMs={350}
         >
-          {isCollapsed ? '▸' : '▾'}
-        </button>
+          <button
+            type="button"
+            onClick={() => onToggle(node.id)}
+            className="cursor-pointer px-0.5 text-foreground-subtle hover:text-foreground"
+          >
+            {isCollapsed ? '▸' : '▾'}
+          </button>
+        </ControlHintTooltip>
       ) : (
         <span className="px-0.5 select-none"> </span>
       )}
@@ -226,16 +232,17 @@ function PlanNodeCard(props: NodeProps) {
       )}
     >
       <Handle type="target" position={Position.Top} className="!bg-foreground-subtlest !border-0" />
-      <div className="truncate font-mono text-ui-xs font-semibold text-foreground" title={d.title}>
-        {d.title}
-      </div>
-      {d.detail ? (
-        <div
-          className="mt-0.5 line-clamp-2 font-mono text-[10px] leading-snug break-all text-foreground-subtle"
-          title={d.detail}
-        >
-          {d.detail}
+      <ControlHintTooltip title={d.title} side="top" delayMs={350} block>
+        <div className="truncate font-mono text-ui-xs font-semibold text-foreground">
+          {d.title}
         </div>
+      </ControlHintTooltip>
+      {d.detail ? (
+        <ControlHintTooltip title={d.detail} side="top" delayMs={350} block>
+          <div className="mt-0.5 line-clamp-2 font-mono text-[10px] leading-snug break-all text-foreground-subtle">
+            {d.detail}
+          </div>
+        </ControlHintTooltip>
       ) : null}
       {d.cost != null || d.rows != null || d.bytes != null ? (
         <div className="mt-1 flex flex-wrap gap-x-2.5 font-mono text-[10px] text-foreground-subtlest">
@@ -374,29 +381,28 @@ export function ExplainPlanGraph({
       <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border/50 bg-surface/30 px-2 select-none">
         {plans.length > 1 ? (
           plans.map((p, i) => (
-            <button
-              key={i}
-              type="button"
-              onClick={() => switchStatement(i)}
-              className={cn(
-                'flex max-w-52 shrink-0 items-center gap-1 truncate rounded-md border px-2 py-0.5 font-mono text-ui-xs transition-colors',
-                i === active
-                  ? 'border-border bg-surface font-semibold text-foreground'
-                  : 'border-transparent text-foreground-subtle hover:bg-hover hover:text-foreground',
-              )}
-              title={p.statement}
-            >
-              #{i + 1}
-            </button>
+            <ControlHintTooltip key={i} title={p.statement} side="top">
+              <button
+                type="button"
+                onClick={() => switchStatement(i)}
+                className={cn(
+                  'flex max-w-52 shrink-0 items-center gap-1 truncate rounded-md border px-2 py-0.5 font-mono text-ui-xs transition-colors',
+                  i === active
+                    ? 'border-border bg-surface font-semibold text-foreground'
+                    : 'border-transparent text-foreground-subtle hover:bg-hover hover:text-foreground',
+                )}
+              >
+                #{i + 1}
+              </button>
+            </ControlHintTooltip>
           ))
-        ) : (
-          <span
-            className="max-w-96 truncate font-mono text-ui-xs text-foreground-subtle"
-            title={plan?.statement}
-          >
-            {plan?.statement}
-          </span>
-        )}
+        ) : plan?.statement ? (
+          <ControlHintTooltip title={plan.statement} side="top">
+            <span className="max-w-96 truncate font-mono text-ui-xs text-foreground-subtle">
+              {plan.statement}
+            </span>
+          </ControlHintTooltip>
+        ) : null}
         <div className="flex-1" />
         <div className="flex shrink-0 items-center rounded-md border border-border/70 p-0.5">
           {view === 'tree'
@@ -406,15 +412,15 @@ export function ExplainPlanGraph({
                   { icon: ChevronsDownUp, label: t('db.explainExpandAll'), action: resetCollapse },
                 ]
               ).map(({ icon: Icon, label, action }) => (
-                <button
-                  key={label}
-                  type="button"
-                  onClick={action}
-                  title={label}
-                  className="flex items-center rounded px-1.5 py-0.5 text-ui-xs text-foreground-subtle transition-colors hover:text-foreground"
-                >
-                  <Icon className="size-3" />
-                </button>
+                <ControlHintTooltip key={label} title={label} side="top">
+                  <button
+                    type="button"
+                    onClick={action}
+                    className="flex items-center rounded px-1.5 py-0.5 text-ui-xs text-foreground-subtle transition-colors hover:text-foreground"
+                  >
+                    <Icon className="size-3" />
+                  </button>
+                </ControlHintTooltip>
               ))
             : null}
           {(

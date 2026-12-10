@@ -9,6 +9,7 @@ import {
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as monaco from 'monaco-editor';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { loadRemoteContent } from '@/editor/contentLoader';
@@ -210,29 +211,38 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
               <span className="shrink-0 rounded bg-terminal-red/10 px-1.5 py-0.5 text-[10px] font-semibold text-terminal-red">
                 原版
               </span>
-              <span className="truncate font-mono text-ui-xs text-foreground" title={origTarget.path}>
-                {origTarget.name}
-              </span>
+              <div className="min-w-0">
+                <ControlHintTooltip title={origTarget.path} side="top" block>
+                  <span className="block truncate font-mono text-ui-xs text-foreground">
+                    {origTarget.name}
+                  </span>
+                </ControlHintTooltip>
+              </div>
             </div>
 
             {/* 交换左右按钮 */}
-            <button
-              type="button"
-              onClick={handleSwap}
-              className="flex shrink-0 items-center justify-center rounded p-1 text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-              title={t('files.swapSides')}
-            >
-              <ArrowLeftRight className="size-3.5" />
-            </button>
+            <ControlHintTooltip title={t('files.swapSides')} side="top">
+              <button
+                type="button"
+                onClick={handleSwap}
+                className="flex shrink-0 items-center justify-center rounded p-1 text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+              >
+                <ArrowLeftRight className="size-3.5" />
+              </button>
+            </ControlHintTooltip>
 
             {/* Modified 文件 */}
             <div className="flex min-w-0 items-center gap-1">
               <span className="shrink-0 rounded bg-terminal-green/10 px-1.5 py-0.5 text-[10px] font-semibold text-terminal-green">
                 对比
               </span>
-              <span className="truncate font-mono text-ui-xs text-foreground" title={modTarget.path}>
-                {modTarget.name}
-              </span>
+              <div className="min-w-0">
+                <ControlHintTooltip title={modTarget.path} side="top" block>
+                  <span className="block truncate font-mono text-ui-xs text-foreground">
+                    {modTarget.name}
+                  </span>
+                </ControlHintTooltip>
+              </div>
             </div>
 
             {/* 差异统计徽章 */}
@@ -253,17 +263,21 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
           {/* 右侧：视图切换与关闭 */}
           <div className="flex shrink-0 items-center gap-2">
             {/* 视图切换按钮 */}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={toggleSideBySide}
-              className="h-7 gap-1.5 rounded-md px-2.5 text-ui-xs font-medium text-foreground-subtle hover:text-foreground"
+            <ControlHintTooltip
               title={sideBySide ? t('files.diffInline') : t('files.diffSideBySide')}
+              side="top"
             >
-              {sideBySide ? <Rows2 className="size-3.5" /> : <Columns2 className="size-3.5" />}
-              <span>{sideBySide ? t('files.diffInline') : t('files.diffSideBySide')}</span>
-            </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={toggleSideBySide}
+                className="h-7 gap-1.5 rounded-md px-2.5 text-ui-xs font-medium text-foreground-subtle hover:text-foreground"
+              >
+                {sideBySide ? <Rows2 className="size-3.5" /> : <Columns2 className="size-3.5" />}
+                <span>{sideBySide ? t('files.diffInline') : t('files.diffSideBySide')}</span>
+              </Button>
+            </ControlHintTooltip>
 
             <button
               type="button"

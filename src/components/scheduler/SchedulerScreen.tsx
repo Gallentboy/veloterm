@@ -35,8 +35,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
+import { DateTimePicker } from '@/components/ui/DateTimePicker';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { JsScriptIcon } from '@/components/common/BrandIcons';
 import { Spinner } from '@/components/ui/spinner';
@@ -781,9 +783,15 @@ export function SchedulerScreen() {
                             </div>
                           </td>
                           <td className="px-4 py-3 max-w-[260px]">
-                            <div className="truncate font-mono text-foreground-subtle" title={item.command ?? ''}>
-                              {item.command?.replace(/\r?\n+/g, ' ') || '-'}
-                            </div>
+                            {item.command ? (
+                              <ControlHintTooltip title={item.command} side="top" delayMs={350} block>
+                                <div className="truncate font-mono text-foreground-subtle">
+                                  {item.command.replace(/\r?\n+/g, ' ')}
+                                </div>
+                              </ControlHintTooltip>
+                            ) : (
+                              <div className="truncate font-mono text-foreground-subtle">-</div>
+                            )}
                           </td>
                           <td className="px-4 py-3 font-mono text-foreground-subtle whitespace-nowrap">
                             {formatTimestamp(item.startedAt)}
@@ -1587,11 +1595,10 @@ function TaskForm({
             ) : (
               /* D4 一次性执行时间 */
               <div className="flex flex-col gap-1.5">
-                <input
-                  type="datetime-local"
-                  className={cn(inputCls, 'font-mono', touched && runAtError && 'border-destructive/50')}
+                <DateTimePicker
                   value={runAtStr}
-                  onChange={(e) => setRunAtStr(e.target.value)}
+                  onChange={setRunAtStr}
+                  className={cn(touched && runAtError && 'border-destructive/50')}
                 />
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   <button
@@ -2029,11 +2036,9 @@ function TaskForm({
           </div>
 
           <label className="flex items-center gap-2 text-ui-sm text-foreground-subtle select-none cursor-pointer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
-              className="accent-primary"
+              onChange={setEnabled}
             />
             {t('scheduler.fieldEnabled')}
           </label>

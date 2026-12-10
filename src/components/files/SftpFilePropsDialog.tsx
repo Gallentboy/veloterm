@@ -1,8 +1,12 @@
 import { AlertCircle, ChevronDown, File, Folder, Link2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Spinner } from '@/components/ui/spinner';
+import { useAnchoredPanel } from '@/hooks/useAnchoredPanel';
+import { useDismissOnOutsidePointer } from '@/hooks/useDismissOnOutsidePointer';
 import { cn } from '@/lib/utils';
 import {
   chmodRemote,
@@ -23,6 +27,127 @@ import {
  * - 应用顺序固定先 chmod 后 chown——先把属主转走会丧失后续 chmod 的权限；
  * - 用户/组清单 getent 拉取失败（exec 禁用等）降级为手输模式。
  */
+
+function IdComboInput({
+  id,
+  value,
+  onChange,
+  placeholder,
+  options,
+  className,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  options: RemoteIdName[];
+  className: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [filterActive, setFilterActive] = useState(false);
+  const { anchorRef, panelRef, position, measure } = useAnchoredPanel(open);
+  useDismissOnOutsidePointer(open, [anchorRef, panelRef], () => setOpen(false));
+
+  const filtered = useMemo(() => {
+    if (!filterActive) return options;
+    const keyword = value.trim().toLowerCase();
+    if (!keyword) return options;
+    return options.filter(
+      (entry) =>
+        entry.name.toLowerCase().includes(keyword) ||
+        String(entry.id).includes(keyword),
+    );
+  }, [options, value, filterActive]);
+
+  const toggleOpen = () => {
+    if (options.length === 0) return;
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setFilterActive(false);
+    measure();
+    setOpen(true);
+  };
+
+  return (
+    <div ref={anchorRef} className="relative flex items-center">
+      <input
+        id={id}
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+          if (options.length > 0) {
+            setFilterActive(true);
+            if (!open) {
+              measure();
+              setOpen(true);
+            }
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && open) {
+            event.stopPropagation();
+            setOpen(false);
+          }
+        }}
+        placeholder={placeholder}
+        className={cn(className, options.length > 0 && 'pr-7')}
+      />
+      {options.length > 0 ? (
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={toggleOpen}
+          className="absolute right-1.5 flex size-5 items-center justify-center rounded text-foreground-subtle transition-colors hover:text-foreground"
+        >
+          <ChevronDown className={cn('size-3 transition-transform', open && 'rotate-180')} />
+        </button>
+      ) : null}
+      {open && position && filtered.length > 0
+        ? createPortal(
+            <div
+              ref={panelRef}
+              role="listbox"
+              style={{
+                position: 'fixed',
+                top: position.top,
+                left: position.left,
+                minWidth: position.width,
+              }}
+              className="z-[80] flex flex-col rounded-lg border border-border bg-menu p-1 shadow-lg outline-none"
+            >
+              <div className="scrollbar-slim max-h-52 overflow-y-auto p-0.5">
+                {filtered.map((entry) => {
+                  const selected = entry.name === value;
+                  return (
+                    <button
+                      key={`${entry.id}-${entry.name}`}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => {
+                        onChange(entry.name);
+                        setOpen(false);
+                      }}
+                      className={cn(
+                        'flex w-full cursor-default items-center justify-between gap-2 rounded-md px-2 py-1 text-left font-mono text-ui-xs text-foreground transition-colors hover:bg-menu-hover',
+                        selected && 'bg-menu-hover font-medium',
+                      )}
+                    >
+                      <span className="truncate">{entry.name}</span>
+                      <span className="shrink-0 text-foreground-subtlest">({entry.id})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </div>
+  );
+}
 
 interface SftpFilePropsDialogProps {
   sessionId: string;
@@ -330,21 +455,19 @@ export function SftpFilePropsDialog(props: SftpFilePropsDialogProps) {
                         const bit = row.bit(classBits);
                         const checked = (mode & bit) !== 0;
                         return (
-                          <label
+                          <div
                             key={classIndex}
                             className="flex justify-center"
                           >
-                            <input
-                              type="checkbox"
+                            <Checkbox
                               checked={checked}
-                              onChange={(event) =>
+                              onChange={(next) =>
                                 applyMode((prev) =>
-                                  event.target.checked ? prev | bit : prev & ~bit,
+                                  next ? prev | bit : prev & ~bit,
                                 )
                               }
-                              className="size-3.5 accent-foreground"
                             />
-                          </label>
+                          </div>
                         );
                       })}
                     </div>
@@ -366,16 +489,14 @@ export function SftpFilePropsDialog(props: SftpFilePropsDialogProps) {
                   {showSpecial ? (
                     <div className="mt-1.5 flex items-center gap-4 rounded-md bg-surface/40 px-2.5 py-2">
                       {specialBits.map(({ label, bit, desc }) => (
-                        <label key={label} className="flex items-center gap-1.5 select-none">
-                          <input
-                            type="checkbox"
+                        <label key={label} className="flex cursor-pointer items-center gap-1.5 select-none">
+                          <Checkbox
                             checked={(mode & bit) !== 0}
-                            onChange={(event) =>
+                            onChange={(next) =>
                               applyMode((prev) =>
-                                event.target.checked ? prev | bit : prev & ~bit,
+                                next ? prev | bit : prev & ~bit,
                               )
                             }
-                            className="size-3.5 accent-foreground"
                           />
                           <span className="text-ui-xs text-foreground">{label}</span>
                           <span className="font-mono text-ui-xs text-foreground-subtlest">{desc}</span>
@@ -424,21 +545,14 @@ export function SftpFilePropsDialog(props: SftpFilePropsDialogProps) {
                   >
                     {t('files.propsOwner')}
                   </label>
-                  <input
+                  <IdComboInput
                     id={`${usersListId}-input`}
-                    list={usersListId}
                     value={owner}
-                    onChange={(event) => setOwner(event.target.value)}
+                    onChange={setOwner}
                     placeholder={initialOwner || 'root'}
+                    options={idLists?.users ?? []}
                     className={idInputClass}
                   />
-                  <datalist id={usersListId}>
-                    {(idLists?.users ?? []).map((entry) => (
-                      <option key={`u${entry.id}`} value={entry.name}>
-                        {`(${entry.id})`}
-                      </option>
-                    ))}
-                  </datalist>
                 </div>
                 <div className="space-y-1">
                   <label
@@ -447,21 +561,14 @@ export function SftpFilePropsDialog(props: SftpFilePropsDialogProps) {
                   >
                     {t('files.propsGroup')}
                   </label>
-                  <input
+                  <IdComboInput
                     id={`${groupsListId}-input`}
-                    list={groupsListId}
                     value={group}
-                    onChange={(event) => setGroup(event.target.value)}
+                    onChange={setGroup}
                     placeholder={initialGroup || 'root'}
+                    options={idLists?.groups ?? []}
                     className={idInputClass}
                   />
-                  <datalist id={groupsListId}>
-                    {(idLists?.groups ?? []).map((entry) => (
-                      <option key={`g${entry.id}`} value={entry.name}>
-                        {`(${entry.id})`}
-                      </option>
-                    ))}
-                  </datalist>
                 </div>
                 <p className="col-span-2 text-ui-xs text-foreground-subtlest select-none">
                   {idListFailed
@@ -473,27 +580,23 @@ export function SftpFilePropsDialog(props: SftpFilePropsDialogProps) {
               {/* 递归（仅目录） */}
               {item.is_dir ? (
                 <section className="space-y-1.5 rounded-md bg-surface/40 px-2.5 py-2">
-                  <label className="flex items-center gap-2 text-ui-xs text-foreground select-none">
-                    <input
-                      type="checkbox"
+                  <label className="flex cursor-pointer items-center gap-2 text-ui-xs text-foreground select-none">
+                    <Checkbox
                       checked={recursive}
-                      onChange={(event) => setRecursive(event.target.checked)}
-                      className="size-3.5 accent-foreground"
+                      onChange={setRecursive}
                     />
                     <span>{t('files.recursiveLabel')}</span>
                   </label>
                   <label
                     className={cn(
-                      'flex items-center gap-2 pl-5 text-ui-xs select-none transition-opacity',
+                      'flex cursor-pointer items-center gap-2 pl-5 text-ui-xs select-none transition-opacity',
                       !recursive && 'pointer-events-none opacity-40',
                     )}
                   >
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={smart}
                       disabled={!recursive}
-                      onChange={(event) => setSmart(event.target.checked)}
-                      className="size-3.5 accent-foreground"
+                      onChange={setSmart}
                     />
                     <span className="text-foreground-subtle">{t('files.smartRecursiveLabel')}</span>
                   </label>

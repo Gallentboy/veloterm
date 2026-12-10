@@ -109,25 +109,29 @@ function ManualCodeBlock({
     <div className="group relative my-3 overflow-hidden rounded-xl border border-border/70 bg-surface/60">
       <div className="flex items-center justify-between border-b border-border/50 bg-surface/80 px-3 py-1.5 text-ui-xs text-foreground-subtle">
         <span className="font-mono text-ui-xs uppercase tracking-wider">{language || 'text'}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+        <ControlHintTooltip
           title={copied ? t('files.copied', '已复制') : t('files.copyCode', '复制代码')}
-          aria-label={copied ? t('files.copied', '已复制') : t('files.copyCode', '复制代码')}
+          side="top"
         >
-          {copied ? (
-            <>
-              <Check className="size-3 text-terminal-green" />
-              <span className="text-ui-xs text-terminal-green">{t('files.copied', '已复制')}</span>
-            </>
-          ) : (
-            <>
-              <Copy className="size-3" />
-              <span className="text-ui-xs">{t('files.copyCode', '复制')}</span>
-            </>
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+            aria-label={copied ? t('files.copied', '已复制') : t('files.copyCode', '复制代码')}
+          >
+            {copied ? (
+              <>
+                <Check className="size-3 text-terminal-green" />
+                <span className="text-ui-xs text-terminal-green">{t('files.copied', '已复制')}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                <span className="text-ui-xs">{t('files.copyCode', '复制')}</span>
+              </>
+            )}
+          </button>
+        </ControlHintTooltip>
       </div>
       <div className="overflow-x-auto p-3 font-mono text-ui-sm leading-relaxed">{children}</div>
     </div>

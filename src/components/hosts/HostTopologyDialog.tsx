@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Gauge, Monitor, Share2 } from 'lucide-react';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import {
@@ -188,9 +189,11 @@ export function HostTopologyDialog({ host, hosts, onClose }: HostTopologyDialogP
                 >
                   <div className="flex items-center gap-1.5">
                     <Icon className="size-3.5 shrink-0 text-foreground-subtle" />
-                    <span className="truncate font-mono text-ui-sm text-foreground" title={node.label}>
-                      {node.label}
-                    </span>
+                    <ControlHintTooltip title={node.label} side="top" className="min-w-0">
+                      <span className="truncate font-mono text-ui-sm text-foreground">
+                        {node.label}
+                      </span>
+                    </ControlHintTooltip>
                     {isTarget ? (
                       <span className={cn('ml-auto shrink-0 text-ui-xs', badge.cls)}>{badge.text}</span>
                     ) : null}
@@ -227,20 +230,22 @@ export function HostTopologyDialog({ host, hosts, onClose }: HostTopologyDialogP
                 return (
                   <div key={rule.id} className="flex items-center gap-2">
                     <div className={cn('w-6 shrink-0 self-stretch border-b border-border-hover', 'ml-3')} />
-                    <button
-                      type="button"
-                      onClick={() => void toggleRule(rule)}
-                      disabled={toggling === rule.id}
-                      className={cn(
-                        'flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors',
-                        rule.enabled
-                          ? 'border-border-hover bg-surface hover:bg-surface-hover'
-                          : 'border-border hover:bg-surface-hover',
-                        toggling === rule.id && 'opacity-60',
-                      )}
-                      title={t('topology.forwardToggleHint')}
-                    >
-                      <span className={cn('size-2 shrink-0 rounded-full', dot.cls)} title={dot.title} />
+                    <ControlHintTooltip title={t('topology.forwardToggleHint')} side="top" className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => void toggleRule(rule)}
+                        disabled={toggling === rule.id}
+                        className={cn(
+                          'flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors',
+                          rule.enabled
+                            ? 'border-border-hover bg-surface hover:bg-surface-hover'
+                            : 'border-border hover:bg-surface-hover',
+                          toggling === rule.id && 'opacity-60',
+                        )}
+                      >
+                        <ControlHintTooltip title={dot.title} side="top" delayMs={350}>
+                          <span className={cn('size-2 shrink-0 rounded-full', dot.cls)} />
+                        </ControlHintTooltip>
                       <span className="w-8 shrink-0 text-center text-ui-xs text-foreground-subtle">
                         {ruleKindBadge(rule.kind)}
                       </span>
@@ -251,7 +256,8 @@ export function HostTopologyDialog({ host, hosts, onClose }: HostTopologyDialogP
                             ? `${rule.targetHost}:${rule.targetPort} → :${rule.bindPort}`
                             : `${rule.bindHost}:${rule.bindPort} → ${rule.targetHost}:${rule.targetPort}`}
                       </span>
-                    </button>
+                      </button>
+                    </ControlHintTooltip>
                   </div>
                 );
               })}

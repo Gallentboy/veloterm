@@ -32,6 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { DataTable } from '@/components/ui/DataTable';
 import { Spinner } from '@/components/ui/spinner';
 import { ReadOnlySqlView, type ReadOnlySqlViewHandle } from '@/components/db/ReadOnlySqlView';
@@ -318,15 +319,16 @@ export function DbObjectTab({
             </button>
           ) : null}
           {subTab === 'ddl' ? (
-            <button
-              type="button"
-              onClick={formatView}
-              title={t('db.formatSqlHint')}
-              className="flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
-            >
-              <WandSparkles className="size-3" />
-              <span>{t('db.formatSql')}</span>
-            </button>
+            <ControlHintTooltip title={t('db.formatSqlHint')} side="top">
+              <button
+                type="button"
+                onClick={formatView}
+                className="flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
+              >
+                <WandSparkles className="size-3" />
+                <span>{t('db.formatSql')}</span>
+              </button>
+            </ControlHintTooltip>
           ) : null}
           <button
             type="button"
@@ -417,21 +419,22 @@ export function DbObjectTab({
           <RefreshCw className="size-3" />
           {t('db.refreshObject')}
         </button>
-        <button
-          type="button"
-          onClick={() => copyText(sqlViewRef.current?.getText() ?? definition.definition)}
-          className="flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
-          title={t('files.copyCode', '复制')}
-        >
-          {copied ? (
-            <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
-          ) : (
-            <>
-              <Copy className="size-3" />
-              <span>{t('db.copyDefinition')}</span>
-            </>
-          )}
-        </button>
+        <ControlHintTooltip title={t('files.copyCode', '复制')} side="top">
+          <button
+            type="button"
+            onClick={() => copyText(sqlViewRef.current?.getText() ?? definition.definition)}
+            className="flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
+          >
+            {copied ? (
+              <span className="text-terminal-green">{t('files.copied', '已复制')}</span>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                <span>{t('db.copyDefinition')}</span>
+              </>
+            )}
+          </button>
+        </ControlHintTooltip>
         <button
           type="button"
           onClick={() => {
@@ -459,15 +462,16 @@ export function DbObjectTab({
           <Play className="size-3 text-terminal-green fill-terminal-green" />
           {definition.argCount > 0 ? t('db.fillArgsAndRun') : t('db.runCall')}
         </button>
-        <button
-          type="button"
-          onClick={formatView}
-          title={t('db.formatSqlHint')}
-          className="flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground hover:bg-hover"
-        >
-          <WandSparkles className="size-3 text-terminal-green" />
-          {t('db.formatSql')}
-        </button>
+        <ControlHintTooltip title={t('db.formatSqlHint')} side="top">
+          <button
+            type="button"
+            onClick={formatView}
+            className="flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground hover:bg-hover"
+          >
+            <WandSparkles className="size-3 text-terminal-green" />
+            {t('db.formatSql')}
+          </button>
+        </ControlHintTooltip>
         <button
           type="button"
           onClick={onClose}

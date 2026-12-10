@@ -17,6 +17,7 @@ import {
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as monaco from 'monaco-editor';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
@@ -169,9 +170,13 @@ const TreeItem = memo(function TreeItem({
           <FileText className="size-3.5 shrink-0 text-foreground-subtlest" />
         )}
 
-        <span className="truncate flex-1" title={node.path}>
-          {node.name}
-        </span>
+        <div className="min-w-0 flex-1">
+          <ControlHintTooltip title={node.path} side="top" block delayMs={350}>
+            <span className="block truncate">
+              {node.name}
+            </span>
+          </ControlHintTooltip>
+        </div>
 
         {!node.is_dir && node.size > 0 && (
           <span className="text-[10px] text-foreground-subtlest opacity-0 group-hover:opacity-100 transition-opacity">
@@ -541,30 +546,40 @@ export const JarPreview = memo(function JarPreview({
                   <span className="font-semibold text-foreground">{meta.artifact_id}</span>
                   {meta.version && <span className="text-terminal-blue font-medium">:{meta.version}</span>}
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={handleCopyCoords}
+                <ControlHintTooltip
                   title={t('files.decompiler.copyCoords', { defaultValue: '复制 Maven 坐标' })}
-                  className="size-5 shrink-0 text-foreground-subtler hover:text-foreground"
+                  side="top"
                 >
-                  {copiedCoords ? <Check className="size-3 text-terminal-green" /> : <Copy className="size-3" />}
-                </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={handleCopyCoords}
+                    className="size-5 shrink-0 text-foreground-subtler hover:text-foreground"
+                  >
+                    {copiedCoords ? <Check className="size-3 text-terminal-green" /> : <Copy className="size-3" />}
+                  </Button>
+                </ControlHintTooltip>
               </div>
             )}
 
             <div className="grid grid-cols-2 gap-1 text-[11px] text-foreground-subtle">
               {meta.build_jdk && (
-                <div className="truncate" title={`Build JDK: ${meta.build_jdk}`}>
-                  <span className="text-foreground-subtlest">JDK: </span>
-                  <span className="font-mono text-foreground">{meta.build_jdk}</span>
-                </div>
+                <ControlHintTooltip title={`Build JDK: ${meta.build_jdk}`} side="top" block>
+                  <div className="truncate">
+                    <span className="text-foreground-subtlest">JDK: </span>
+                    <span className="font-mono text-foreground">{meta.build_jdk}</span>
+                  </div>
+                </ControlHintTooltip>
               )}
               {meta.main_class && (
-                <div className="col-span-2 truncate" title={`Main-Class: ${meta.main_class}`}>
-                  <span className="text-foreground-subtlest">Main: </span>
-                  <span className="font-mono text-foreground">{meta.main_class}</span>
+                <div className="col-span-2 min-w-0">
+                  <ControlHintTooltip title={`Main-Class: ${meta.main_class}`} side="top" block>
+                    <div className="truncate">
+                      <span className="text-foreground-subtlest">Main: </span>
+                      <span className="font-mono text-foreground">{meta.main_class}</span>
+                    </div>
+                  </ControlHintTooltip>
                 </div>
               )}
             </div>
@@ -621,12 +636,13 @@ export const JarPreview = memo(function JarPreview({
 
           <div className="flex items-center gap-2">
             {decompilerStatus?.jre_version ? (
-              <span
-                className="hidden sm:inline-flex items-center gap-1 rounded bg-surface/70 px-1.5 py-0.5 text-[10px] font-mono text-foreground-subtle border border-border/40 select-none"
-                title={decompilerStatus.jre_path || decompilerStatus.jre_version}
-              >
-                <span>{decompilerStatus.jre_version.split(' ')[0]}</span>
-              </span>
+              <ControlHintTooltip title={decompilerStatus.jre_path || decompilerStatus.jre_version} side="top">
+                <span
+                  className="hidden sm:inline-flex items-center gap-1 rounded bg-surface/70 px-1.5 py-0.5 text-[10px] font-mono text-foreground-subtle border border-border/40 select-none"
+                >
+                  <span>{decompilerStatus.jre_version.split(' ')[0]}</span>
+                </span>
+              </ControlHintTooltip>
             ) : null}
             {selectedNode && (
               <Button

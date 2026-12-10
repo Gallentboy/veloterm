@@ -1,6 +1,7 @@
 import { AlertTriangle, FileCode, RotateCw } from 'lucide-react';
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { EditorTabBar } from '@/components/editor/EditorTabBar';
 import { Button } from '@/components/ui/button';
 import { useEditorStore } from '@/editor/EditorProvider';
@@ -225,9 +226,13 @@ export function EditorScreen() {
 
       <footer className="flex h-6 shrink-0 items-center justify-between gap-2 border-t border-border/50 px-3 text-ui-xs text-foreground-subtle select-none">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-mono" title={file.remotePath}>
-            {file.remotePath}
-          </span>
+          <div className="min-w-0">
+            <ControlHintTooltip title={file.remotePath} side="top" block>
+              <span className="block truncate font-mono">
+                {file.remotePath}
+              </span>
+            </ControlHintTooltip>
+          </div>
           <span className="text-foreground-subtlest" aria-hidden>
             ·
           </span>

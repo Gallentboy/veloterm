@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Spinner } from '@/components/ui/spinner';
 import { pickDownloadDir } from '@/services/sftpService';
 import {
@@ -484,11 +485,10 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                           isChecked && 'bg-surface/30',
                         )}
                       >
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={isChecked}
                           onChange={() => toggleItem(file.path)}
-                          className="size-3.5 accent-[var(--color-primary)] shrink-0"
+                          className="size-3.5 shrink-0"
                         />
                         <span
                           className={cn(
@@ -669,11 +669,10 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                                   <ChevronRight className="size-3.5" />
                                 )}
                               </Button>
-                              <input
-                                type="checkbox"
+                              <Checkbox
                                 checked={allHistoricalSelected}
                                 onChange={() => toggleSelectGroupAllHistorical(group)}
-                                className="size-3.5 accent-[var(--color-primary)] shrink-0"
+                                className="size-3.5 shrink-0"
                               />
                               <div className="min-w-0 flex-1">
                                 <span className="font-medium text-foreground">
@@ -705,11 +704,10 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                                         {v.isLatest ? (
                                           <span className="size-3.5 shrink-0" />
                                         ) : (
-                                          <input
-                                            type="checkbox"
+                                          <Checkbox
                                             checked={isChecked}
                                             onChange={() => toggleVersionDir(v.dirPath)}
-                                            className="size-3.5 accent-[var(--color-primary)] shrink-0"
+                                            className="size-3.5 shrink-0"
                                           />
                                         )}
                                         <span

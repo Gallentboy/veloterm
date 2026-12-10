@@ -105,9 +105,11 @@ function EditorTabStatusMark({ status, label }: { status: EditorFileStatus; labe
   switch (status) {
     case 'dirty':
       return (
-        <span className="flex size-3.5 shrink-0 items-center justify-center" title={label}>
-          <span className="size-1.5 rounded-full bg-warning" />
-        </span>
+        <ControlHintTooltip title={label} side="top">
+          <span className="flex size-3.5 shrink-0 items-center justify-center">
+            <span className="size-1.5 rounded-full bg-warning" />
+          </span>
+        </ControlHintTooltip>
       );
     case 'saving':
       return <Spinner className="size-3.5 shrink-0 text-foreground-subtle" aria-label={label} />;

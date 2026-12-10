@@ -22,6 +22,7 @@ import {
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { MarqueeText } from '@/components/ui/MarqueeText';
 import { Spinner } from '@/components/ui/spinner';
@@ -258,12 +259,13 @@ const SftpFileRow = memo(function SftpFileRow({
           onToggleCheck(item.path);
         }}
       >
-        <input
-          type="checkbox"
-          checked={isSelected}
-          onChange={() => {}}
-          className="size-3.5 rounded border-border accent-[var(--color-primary)] cursor-pointer align-middle"
-        />
+        <div className="inline-flex items-center justify-center align-middle">
+          <Checkbox
+            checked={isSelected}
+            onChange={() => onToggleCheck(item.path)}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       </td>
       <td className="py-1.5 pl-2 pr-2 font-medium">
         <div className="flex items-center gap-2">
@@ -1578,16 +1580,14 @@ export function SftpSessionView({
             <thead className="sticky top-0 bg-background border-b border-border/50 text-foreground-subtle select-none z-10">
               <tr>
                 <th className="py-2 pl-3 pr-1 w-8 text-center">
-                  <input
-                    ref={(el) => {
-                      if (el) el.indeterminate = isPartialSelected;
-                    }}
-                    type="checkbox"
-                    checked={isAllSelected}
-                    onChange={handleToggleSelectAll}
-                    className="size-3.5 rounded border-border accent-[var(--color-primary)] cursor-pointer align-middle"
-                    aria-label={t('common.selectAll', { defaultValue: '全选' })}
-                  />
+                  <div className="inline-flex items-center justify-center align-middle">
+                    <Checkbox
+                      checked={isAllSelected}
+                      indeterminate={isPartialSelected}
+                      onChange={() => handleToggleSelectAll()}
+                      aria-label={t('common.selectAll', { defaultValue: '全选' })}
+                    />
+                  </div>
                 </th>
                 <th className="py-2 pl-2 pr-2 font-medium">{t('files.name')}</th>
                 <th className="py-2 px-2 font-medium w-24">{t('files.size')}</th>
@@ -1910,12 +1910,10 @@ export function SftpSessionView({
                     {deleteFlow.preview.command}
                   </pre>
                 </div>
-                <label className="mt-3 flex items-center gap-2 text-ui-xs text-foreground-subtle select-none">
-                  <input
-                    type="checkbox"
+                <label className="mt-3 flex cursor-pointer items-center gap-2 text-ui-xs text-foreground-subtle select-none">
+                  <Checkbox
                     checked={fastDontAsk}
-                    onChange={(e) => setFastDontAsk(e.target.checked)}
-                    className="size-3.5 accent-foreground"
+                    onChange={setFastDontAsk}
                   />
                   {t('files.fastDeleteDontAsk', { defaultValue: '本会话不再询问' })}
                 </label>

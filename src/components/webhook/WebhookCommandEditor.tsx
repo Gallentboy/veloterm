@@ -14,6 +14,7 @@ import { setupMonacoEnvironment } from '@/editor/monacoEnvironment';
 import { initMonacoTheme, VELOTERM_MONACO_THEME } from '@/editor/monacoTheme';
 import { ensureExtendedLanguages } from '@/editor/languages';
 import { attachFindReplaceCommands, handleEditorKeyDownCapture } from '@/editor/findReplace';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { platformKind } from '@/lib/platform';
 import { cn } from '@/lib/utils';
@@ -161,42 +162,46 @@ export const WebhookCommandEditor = memo(function WebhookCommandEditor({
           <div className="flex items-center gap-1.5 text-[10px]">
             {isMultiStep && stepIndex > 0 && (
               <>
-                <button
-                  type="button"
-                  onClick={() => handleInsertVariable('${prev.stdout}')}
-                  className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-terminal-green border border-border/50 hover:border-border hover:bg-hover transition-colors"
-                  title={t('webhook.insertPrevStdout', { defaultValue: '插入前一步标准输出' })}
-                >
-                  <Sparkles className="size-2 text-terminal-green" />
-                  <span>${'{prev.stdout}'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleInsertVariable('${prev.data.tag}')}
-                  className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-terminal-yellow border border-border/50 hover:border-border hover:bg-hover transition-colors"
-                  title={t('webhook.insertPrevData', { defaultValue: '插入前一步结构化数据字段' })}
-                >
-                  <Sparkles className="size-2 text-terminal-yellow" />
-                  <span>${'{prev.data.tag}'}</span>
-                </button>
+                <ControlHintTooltip title={t('webhook.insertPrevStdout', { defaultValue: '插入前一步标准输出' })} side="top">
+                  <button
+                    type="button"
+                    onClick={() => handleInsertVariable('${prev.stdout}')}
+                    className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-terminal-green border border-border/50 hover:border-border hover:bg-hover transition-colors"
+                  >
+                    <Sparkles className="size-2 text-terminal-green" />
+                    <span>${'{prev.stdout}'}</span>
+                  </button>
+                </ControlHintTooltip>
+                <ControlHintTooltip title={t('webhook.insertPrevData', { defaultValue: '插入前一步结构化数据字段' })} side="top">
+                  <button
+                    type="button"
+                    onClick={() => handleInsertVariable('${prev.data.tag}')}
+                    className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-terminal-yellow border border-border/50 hover:border-border hover:bg-hover transition-colors"
+                  >
+                    <Sparkles className="size-2 text-terminal-yellow" />
+                    <span>${'{prev.data.tag}'}</span>
+                  </button>
+                </ControlHintTooltip>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => handleInsertVariable('${path.service}')}
-              className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-terminal-blue border border-border/50 hover:border-border hover:bg-hover transition-colors"
-              title={t('webhook.insertPathParam', { defaultValue: '插入路径动态参数' })}
-            >
-              <span>${'{path.service}'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleInsertVariable('${body.ref}')}
-              className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-purple-400 border border-border/50 hover:border-border hover:bg-hover transition-colors"
-              title={t('webhook.insertBodyParam', { defaultValue: '插入请求体 JSON 字段' })}
-            >
-              <span>${'{body.ref}'}</span>
-            </button>
+            <ControlHintTooltip title={t('webhook.insertPathParam', { defaultValue: '插入路径动态参数' })} side="top">
+              <button
+                type="button"
+                onClick={() => handleInsertVariable('${path.service}')}
+                className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-terminal-blue border border-border/50 hover:border-border hover:bg-hover transition-colors"
+              >
+                <span>${'{path.service}'}</span>
+              </button>
+            </ControlHintTooltip>
+            <ControlHintTooltip title={t('webhook.insertBodyParam', { defaultValue: '插入请求体 JSON 字段' })} side="top">
+              <button
+                type="button"
+                onClick={() => handleInsertVariable('${body.ref}')}
+                className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-purple-400 border border-border/50 hover:border-border hover:bg-hover transition-colors"
+              >
+                <span>${'{body.ref}'}</span>
+              </button>
+            </ControlHintTooltip>
           </div>
         </div>
 

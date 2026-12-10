@@ -1,6 +1,7 @@
 import { ArrowRight, Plus, Power, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { FormField, Select, TextInput } from '@/components/hosts/formFields';
@@ -169,13 +170,18 @@ export function PortForwardDialog({ host, onClose }: { host: HostNode; onClose: 
                 key={rule.id}
                 className="flex items-center gap-2 rounded-lg border border-border/50 px-2.5 py-1.5"
               >
-                <span
-                  className={cn(
-                    'size-1.5 shrink-0 rounded-full',
-                    statusDotClass(rt?.status),
-                  )}
+                <ControlHintTooltip
                   title={rt?.lastError ?? t(`portForward.status.${rt?.status ?? 'stopped'}`)}
-                />
+                  side="top"
+                  delayMs={350}
+                >
+                  <span
+                    className={cn(
+                      'size-1.5 shrink-0 rounded-full',
+                      statusDotClass(rt?.status),
+                    )}
+                  />
+                </ControlHintTooltip>
                 <span className="w-12 shrink-0 rounded bg-surface px-1 text-center text-ui-xs text-foreground-subtle select-none">
                   {t(`portForward.kind.${rule.kind}`)}
                 </span>

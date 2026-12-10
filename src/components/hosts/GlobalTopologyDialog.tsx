@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Gauge, Monitor, Share2 } from 'lucide-react';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { onSshEvent, type LifecycleEvent } from '@/services/sshLifecycle';
@@ -113,25 +114,28 @@ export function GlobalTopologyDialog({
                       <div className="flex max-w-[168px] flex-col gap-0.5 px-1.5">
                         <div className="flex items-center gap-1">
                           <Icon className="size-3 shrink-0 text-foreground-subtle" />
-                          <span
-                            className={cn(
-                              'truncate text-ui-sm',
-                              isTarget ? 'text-foreground' : 'text-foreground-subtle',
-                            )}
-                            title={node.label}
-                          >
-                            {node.label}
-                          </span>
+                          <ControlHintTooltip title={node.label} side="top" delayMs={350} className="min-w-0">
+                            <span
+                              className={cn(
+                                'truncate text-ui-sm',
+                                isTarget ? 'text-foreground' : 'text-foreground-subtle',
+                              )}
+                            >
+                              {node.label}
+                            </span>
+                          </ControlHintTooltip>
                         </div>
-                        <span className="truncate font-mono text-ui-xs text-foreground-subtlest" title={node.sub}>
-                          {node.kind === 'local'
-                            ? t('topology.localNode')
-                            : node.kind === 'relay'
-                              ? t('topology.relayNode')
-                              : node.kind === 'jump'
-                                ? t('topology.jumpNode')
-                                : node.sub}
-                        </span>
+                        <ControlHintTooltip title={node.sub} side="top" delayMs={350} block>
+                          <span className="block truncate font-mono text-ui-xs text-foreground-subtlest">
+                            {node.kind === 'local'
+                              ? t('topology.localNode')
+                              : node.kind === 'relay'
+                                ? t('topology.relayNode')
+                                : node.kind === 'jump'
+                                  ? t('topology.jumpNode')
+                                  : node.sub}
+                          </span>
+                        </ControlHintTooltip>
                       </div>
                     </div>
                   );

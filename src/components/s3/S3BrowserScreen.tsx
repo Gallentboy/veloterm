@@ -21,6 +21,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { Spinner } from '@/components/ui/spinner';
@@ -511,19 +512,17 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
             placeholder="Secret Key"
             className="h-7 w-36 rounded border border-border/70 bg-background px-2 font-mono outline-none focus:border-terminal-blue"
           />
-          <label className="inline-flex cursor-pointer items-center gap-1 text-foreground-subtle select-none">
-            <input
-              type="checkbox"
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground-subtle select-none">
+            <Checkbox
               checked={formPathStyle}
-              onChange={(e) => setFormPathStyle(e.target.checked)}
+              onChange={setFormPathStyle}
             />
             <span>Path-Style</span>
           </label>
-          <label className="inline-flex cursor-pointer items-center gap-1 text-foreground-subtle select-none">
-            <input
-              type="checkbox"
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground-subtle select-none">
+            <Checkbox
               checked={formInsecureTls}
-              onChange={(e) => setFormInsecureTls(e.target.checked)}
+              onChange={setFormInsecureTls}
             />
             <span>{t('httpClient.insecureTls')}</span>
           </label>
@@ -624,8 +623,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
                     <tr key={item.key} className="border-b border-border/30 hover:bg-hover/40">
                       <td className="px-2 py-1.5">
                         {!item.isDir ? (
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={selectedKeys.has(item.key)}
                             onChange={() => toggleSelectKey(item.key)}
                           />

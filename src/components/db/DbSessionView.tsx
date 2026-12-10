@@ -1371,101 +1371,100 @@ export function DbSessionView({
           </span>
           {switchingDb ? (
             <Spinner className="mx-1 size-3 text-foreground-subtle" />
-          ) : (
-            <span
-              title={redisCluster ? t('db.redisClusterDbLocked') : undefined}
-              className={redisCluster ? 'cursor-not-allowed opacity-60' : undefined}
-            >
-              <SelectMenu
-                value={meta.database ?? ''}
-                options={(
-                  meta.database && !databases.includes(meta.database)
-                    ? [meta.database, ...databases]
-                    : databases
-                ).map((db) => ({ value: db, label: db }))}
-                onChange={(db) => void handleUseDatabase(db)}
-                disabled={
-                  databases.length === 0 ||
-                  meta.engine === 'sqlite' ||
-                  (meta.engine === 'redis' && meta.mode === 'cluster')
-                }
-                placeholder="—"
-                aria-label={t('db.currentDatabase')}
-                className="max-w-40"
-                triggerClassName="h-6 rounded border-border/60 bg-background px-1.5 font-mono text-ui-xs hover:border-border"
-              />
-            </span>
-          )}
+          ) : (() => {
+            const dbSelect = (
+              <span className={redisCluster ? 'cursor-not-allowed opacity-60' : undefined}>
+                <SelectMenu
+                  value={meta.database ?? ''}
+                  options={(
+                    meta.database && !databases.includes(meta.database)
+                      ? [meta.database, ...databases]
+                      : databases
+                  ).map((db) => ({ value: db, label: db }))}
+                  onChange={(db) => void handleUseDatabase(db)}
+                  disabled={
+                    databases.length === 0 ||
+                    meta.engine === 'sqlite' ||
+                    (meta.engine === 'redis' && meta.mode === 'cluster')
+                  }
+                  placeholder="—"
+                  aria-label={t('db.currentDatabase')}
+                  className="max-w-40"
+                  triggerClassName="h-6 rounded border-border/60 bg-background px-1.5 font-mono text-ui-xs hover:border-border"
+                />
+              </span>
+            );
+            return redisCluster ? (
+              <ControlHintTooltip title={t('db.redisClusterDbLocked')} side="top">
+                {dbSelect}
+              </ControlHintTooltip>
+            ) : (
+              dbSelect
+            );
+          })()}
         </div>
         {/* 自动提交开关 + 提交/回滚按钮（Redis 无事务概念不显示）。
             自动提交开启时每条 DML 已随语句落库，提交/回滚按钮无意义不显示；
             关闭后进入显式事务模式，提交/回滚按钮才出现 */}
         {meta.engine !== 'redis' ? (
           <div className="ml-2 flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={running}
-              onClick={() => {
-                const sid = sessionIdRef.current;
-                if (!sid) return;
-                void dbSetAutoCommit(sid, !autoCommit)
-                  .then((status) => setTxStatus(status))
-                  .catch((e) => setConnectError(String(e)));
-              }}
-              className={cn(
-                'flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-xs transition-colors select-none',
-                autoCommit
-                  ? 'bg-primary/15 font-medium text-primary'
-                  : 'text-foreground-subtle hover:text-foreground',
-              )}
-              title={t('db.autoCommitHint')}
-            >
-              <span
+            <ControlHintTooltip title={t('db.autoCommitHint')} side="top">
+              <button
+                type="button"
+                disabled={running}
+                onClick={() => {
+                  const sid = sessionIdRef.current;
+                  if (!sid) return;
+                  void dbSetAutoCommit(sid, !autoCommit)
+                    .then((status) => setTxStatus(status))
+                    .catch((e) => setConnectError(String(e)));
+                }}
                 className={cn(
-                  'relative h-3.5 w-6 rounded-full transition-colors',
-                  autoCommit ? 'bg-primary' : 'bg-border',
+                  'flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-xs transition-colors select-none',
+                  autoCommit
+                    ? 'bg-primary/15 font-medium text-primary'
+                    : 'text-foreground-subtle hover:text-foreground',
                 )}
               >
                 <span
                   className={cn(
-                    'absolute top-0.5 size-2.5 rounded-full bg-background transition-all',
-                    autoCommit ? 'left-3' : 'left-0.5',
+                    'relative h-3.5 w-6 rounded-full transition-colors',
+                    autoCommit ? 'bg-primary' : 'bg-border',
                   )}
-                />
-              </span>
-              {t('db.autoCommit')}
-            </button>
+                >
+                  <span
+                    className={cn(
+                      'absolute top-0.5 size-2.5 rounded-full bg-background transition-all',
+                      autoCommit ? 'left-3' : 'left-0.5',
+                    )}
+                  />
+                </span>
+                {t('db.autoCommit')}
+              </button>
+            </ControlHintTooltip>
             {!autoCommit ? (
               <>
                 {/* 待提交徽标：紧跟自动提交开关，实时反映当前事务的未提交修改数 */}
                 {txStatus.inTransaction && txStatus.statementCount > 0 ? (
-                  <span
+                  <ControlHintTooltip
                     title={t('db.txPendingHint', {
                       count: txStatus.statementCount,
                       rows: txStatus.affectedRows,
                     })}
-                    className="select-none rounded bg-warning/15 px-1.5 py-0.5 text-ui-xs font-medium text-warning"
+                    side="top"
                   >
-                    {t('db.txPendingBadge', { count: txStatus.statementCount })}
-                  </span>
+                    <span className="select-none rounded bg-warning/15 px-1.5 py-0.5 text-ui-xs font-medium text-warning">
+                      {t('db.txPendingBadge', { count: txStatus.statementCount })}
+                    </span>
+                  </ControlHintTooltip>
                 ) : (
-                  <span
-                    title={t('db.txNoPendingHint')}
-                    className="select-none px-1 text-ui-xs text-foreground-subtle"
-                  >
-                    {t('db.txNoPendingBadge')}
-                  </span>
+                  <ControlHintTooltip title={t('db.txNoPendingHint')} side="top">
+                    <span className="select-none px-1 text-ui-xs text-foreground-subtle">
+                      {t('db.txNoPendingBadge')}
+                    </span>
+                  </ControlHintTooltip>
                 )}
-                <button
-                  type="button"
-                  disabled={running || !txStatus.inTransaction || txStatus.statementCount === 0}
-                  onClick={() => {
-                    const sid = sessionIdRef.current;
-                    if (!sid) return;
-                    void dbCommit(sid)
-                      .then((status) => setTxStatus(status))
-                      .catch((e) => setConnectError(String(e)));
-                  }}
+                <ControlHintTooltip
                   title={
                     txStatus.inTransaction && txStatus.statementCount > 0
                       ? t('db.txPendingHint', {
@@ -1474,26 +1473,30 @@ export function DbSessionView({
                         })
                       : t('db.txNoPendingHint')
                   }
-                  className={cn(
-                    'flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs font-medium transition-colors select-none',
-                    txStatus.inTransaction && txStatus.statementCount > 0
-                      ? 'bg-terminal-green/15 text-terminal-green hover:bg-terminal-green/25 font-semibold'
-                      : 'bg-surface text-foreground-subtle opacity-40 cursor-not-allowed',
-                  )}
+                  side="top"
                 >
-                  <CheckCircle2 className="size-3" />
-                  {t('db.commitTx')}
-                </button>
-                <button
-                  type="button"
-                  disabled={running || !txStatus.inTransaction}
-                  onClick={() => {
-                    const sid = sessionIdRef.current;
-                    if (!sid) return;
-                    void dbRollback(sid)
-                      .then((status) => setTxStatus(status))
-                      .catch((e) => setConnectError(String(e)));
-                  }}
+                  <button
+                    type="button"
+                    disabled={running || !txStatus.inTransaction || txStatus.statementCount === 0}
+                    onClick={() => {
+                      const sid = sessionIdRef.current;
+                      if (!sid) return;
+                      void dbCommit(sid)
+                        .then((status) => setTxStatus(status))
+                        .catch((e) => setConnectError(String(e)));
+                    }}
+                    className={cn(
+                      'flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs font-medium transition-colors select-none',
+                      txStatus.inTransaction && txStatus.statementCount > 0
+                        ? 'bg-terminal-green/15 text-terminal-green hover:bg-terminal-green/25 font-semibold'
+                        : 'bg-surface text-foreground-subtle opacity-40 cursor-not-allowed',
+                    )}
+                  >
+                    <CheckCircle2 className="size-3" />
+                    {t('db.commitTx')}
+                  </button>
+                </ControlHintTooltip>
+                <ControlHintTooltip
                   title={
                     txStatus.inTransaction && txStatus.statementCount > 0
                       ? t('db.txPendingHint', {
@@ -1502,16 +1505,29 @@ export function DbSessionView({
                         })
                       : t('db.txNoPendingHint')
                   }
-                  className={cn(
-                    'flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs font-medium transition-colors select-none',
-                    txStatus.inTransaction && txStatus.statementCount > 0
-                      ? 'bg-destructive/15 text-destructive hover:bg-destructive/25 font-semibold'
-                      : 'bg-surface text-foreground-subtle opacity-40 cursor-not-allowed',
-                  )}
+                  side="top"
                 >
-                  <Undo2 className="size-3" />
-                  {t('db.rollbackTx')}
-                </button>
+                  <button
+                    type="button"
+                    disabled={running || !txStatus.inTransaction}
+                    onClick={() => {
+                      const sid = sessionIdRef.current;
+                      if (!sid) return;
+                      void dbRollback(sid)
+                        .then((status) => setTxStatus(status))
+                        .catch((e) => setConnectError(String(e)));
+                    }}
+                    className={cn(
+                      'flex items-center gap-1 rounded-md px-2 py-0.5 text-ui-xs font-medium transition-colors select-none',
+                      txStatus.inTransaction && txStatus.statementCount > 0
+                        ? 'bg-destructive/15 text-destructive hover:bg-destructive/25 font-semibold'
+                        : 'bg-surface text-foreground-subtle opacity-40 cursor-not-allowed',
+                    )}
+                  >
+                    <Undo2 className="size-3" />
+                    {t('db.rollbackTx')}
+                  </button>
+                </ControlHintTooltip>
               </>
             ) : null}
           </div>
@@ -1853,20 +1869,21 @@ export function DbSessionView({
               {t('db.runSelected')}
             </button>
             {meta.engine !== 'redis' ? (
-              <button
-                type="button"
-                disabled={!sql.trim()}
-                onClick={() =>
-                  void sqlEditorRef.current
-                    ?.format()
-                    .catch((e) => setConnectError(String(e)))
-                }
-                title={t('db.formatSqlHint')}
-                className="flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-40"
-              >
-                <WandSparkles className="size-3 text-terminal-green" />
-                {t('db.formatSql')}
-              </button>
+              <ControlHintTooltip title={t('db.formatSqlHint')} side="top">
+                <button
+                  type="button"
+                  disabled={!sql.trim()}
+                  onClick={() =>
+                    void sqlEditorRef.current
+                      ?.format()
+                      .catch((e) => setConnectError(String(e)))
+                  }
+                  className="flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-40"
+                >
+                  <WandSparkles className="size-3 text-terminal-green" />
+                  {t('db.formatSql')}
+                </button>
+              </ControlHintTooltip>
             ) : null}
             {running ? (
               <button
@@ -2109,17 +2126,18 @@ export function DbSessionView({
                             {currentResult.truncated ? ` · ${t('db.truncated')}` : ''}
                           </span>
                           {scanPaging ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSql(scanPaging.command);
-                                void runQuery(scanPaging.command);
-                              }}
-                              className="rounded border border-border/60 px-1.5 py-px font-mono text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-                              title={t('db.redisScanNextHint')}
-                            >
-                              {t('db.redisScanNext')} ▸
-                            </button>
+                            <ControlHintTooltip title={t('db.redisScanNextHint')} side="top">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSql(scanPaging.command);
+                                  void runQuery(scanPaging.command);
+                                }}
+                                className="rounded border border-border/60 px-1.5 py-px font-mono text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+                              >
+                                {t('db.redisScanNext')} ▸
+                              </button>
+                            </ControlHintTooltip>
                           ) : null}
                         </span>
                       }

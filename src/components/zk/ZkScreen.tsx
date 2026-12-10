@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { Modal } from '@/components/ui/modal';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { FormField, PasswordInput, TextArea, TextInput } from '@/components/hosts/formFields';
@@ -1047,12 +1048,10 @@ function ZkSessionView({
               className="w-64 font-mono"
               spellCheck={false}
             />
-            <label className="flex items-center gap-1.5 text-ui-sm text-foreground select-none">
-              <input
-                type="checkbox"
+            <label className="flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground select-none">
+              <Checkbox
                 checked={relayEnabled}
-                onChange={(e) => setRelayEnabled(e.target.checked)}
-                className="accent-foreground"
+                onChange={setRelayEnabled}
               />
               {t('zk.useRelay')}
             </label>
@@ -1530,21 +1529,17 @@ function ZkSessionView({
               />
             </FormField>
             <div className="flex gap-4">
-              <label className="flex items-center gap-1.5 text-ui-sm text-foreground select-none">
-                <input
-                  type="checkbox"
+              <label className="flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground select-none">
+                <Checkbox
                   checked={newEphemeral}
-                  onChange={(e) => setNewEphemeral(e.target.checked)}
-                  className="accent-foreground"
+                  onChange={setNewEphemeral}
                 />
                 {t('zk.ephemeral')}
               </label>
-              <label className="flex items-center gap-1.5 text-ui-sm text-foreground select-none">
-                <input
-                  type="checkbox"
+              <label className="flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground select-none">
+                <Checkbox
                   checked={newSequential}
-                  onChange={(e) => setNewSequential(e.target.checked)}
-                  className="accent-foreground"
+                  onChange={setNewSequential}
                 />
                 {t('zk.sequential')}
               </label>

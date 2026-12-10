@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import YAML from 'yaml';
 
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { JsScriptIcon } from '@/components/common/BrandIcons';
@@ -708,19 +709,20 @@ export function JsScriptScreen() {
                   ) : null}
                 </div>
                 {formattedResult?.text ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyResult()}
-                    className="flex items-center gap-1 text-[11px] text-foreground-subtle hover:text-foreground transition-colors cursor-pointer"
-                    title={t('jsScript.copyResult')}
-                  >
-                    {copiedResult ? (
-                      <Check className="size-3 text-terminal-green" />
-                    ) : (
-                      <Copy className="size-3" />
-                    )}
-                    <span>{copiedResult ? t('jsScript.copied') : t('jsScript.copy')}</span>
-                  </button>
+                  <ControlHintTooltip title={t('jsScript.copyResult')} side="top">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyResult()}
+                      className="flex items-center gap-1 text-[11px] text-foreground-subtle hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      {copiedResult ? (
+                        <Check className="size-3 text-terminal-green" />
+                      ) : (
+                        <Copy className="size-3" />
+                      )}
+                      <span>{copiedResult ? t('jsScript.copied') : t('jsScript.copy')}</span>
+                    </button>
+                  </ControlHintTooltip>
                 ) : null}
               </div>
               <div className="whitespace-pre-wrap break-all font-mono text-terminal-green text-ui-xs leading-relaxed">

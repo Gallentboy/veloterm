@@ -5,6 +5,7 @@ import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { FormField } from '@/components/hosts/formFields';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
+import { Radio } from '@/components/ui/Radio';
 import { cn } from '@/lib/utils';
 import {
   applyImportCommands,
@@ -179,12 +180,9 @@ export function ImportPreviewDialog({ open, result, onClose, onImported }: Impor
                     : 'border-border hover:bg-surface-hover',
                 )}
               >
-                <input
-                  type="radio"
-                  name="import-strategy"
+                <Radio
                   checked={strategy === option.value}
                   onChange={() => setStrategy(option.value)}
-                  className="accent-foreground"
                 />
                 <span className="text-ui-sm text-foreground select-none">
                   {t(`commands.io.strategy_${option.value}`, { count: option.count })}
@@ -231,9 +229,11 @@ export function ImportPreviewDialog({ open, result, onClose, onImported }: Impor
                 <span className="max-w-[40%] shrink-0 truncate text-ui-sm text-foreground">
                   {item.title ?? t('commands.io.untitled')}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-ui-xs text-destructive" title={item.reason}>
-                  {item.reason}
-                </span>
+                <ControlHintTooltip title={item.reason} side="top" delayMs={350} className="min-w-0 flex-1">
+                  <span className="block truncate text-ui-xs text-destructive">
+                    {item.reason}
+                  </span>
+                </ControlHintTooltip>
               </div>
             ))}
           </DetailSection>

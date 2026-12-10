@@ -2,6 +2,7 @@ import { Check, Copy, DownloadCloud } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 
@@ -214,24 +215,25 @@ export const HexPreview = memo(function HexPreview({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          onClick={handleCopyDump}
-          className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground select-none"
-          title={t('files.copyHexDump')}
-        >
-          {copied ? (
-            <>
-              <Check className="size-3 text-terminal-green" />
-              <span className="text-terminal-green">{t('files.copied')}</span>
-            </>
-          ) : (
-            <>
-              <Copy className="size-3" />
-              <span>{t('files.copyHexDump')}</span>
-            </>
-          )}
-        </button>
+        <ControlHintTooltip title={t('files.copyHexDump')} side="top">
+          <button
+            type="button"
+            onClick={handleCopyDump}
+            className="flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1 text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground select-none"
+          >
+            {copied ? (
+              <>
+                <Check className="size-3 text-terminal-green" />
+                <span className="text-terminal-green">{t('files.copied')}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                <span>{t('files.copyHexDump')}</span>
+              </>
+            )}
+          </button>
+        </ControlHintTooltip>
       </div>
 
       {loadError ? (

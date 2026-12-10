@@ -12,6 +12,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
+import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 
@@ -198,37 +199,47 @@ const JsonNode = memo(function JsonNode({
 
         {/* 悬停辅助快捷动作 */}
         <div className="ml-auto hidden items-center gap-1.5 opacity-0 transition-opacity group-hover:flex group-hover:opacity-100 select-none">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void copyText(currentPath || '.', 'path');
-            }}
-            className="flex items-center gap-0.5 rounded px-1 text-[0.8em] text-foreground-subtle hover:bg-surface hover:text-foreground"
+          <ControlHintTooltip
             title={copiedType === 'path' ? t('files.copied') : t('files.copyPath')}
+            side="top"
+            delayMs={350}
           >
-            {copiedType === 'path' ? (
-              <Check className="size-2.5 text-terminal-green" />
-            ) : (
-              <span className="text-terminal-blue">path</span>
-            )}
-          </button>
-          {!isContainer ? (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                void copyText(String(value), 'val');
+                void copyText(currentPath || '.', 'path');
               }}
               className="flex items-center gap-0.5 rounded px-1 text-[0.8em] text-foreground-subtle hover:bg-surface hover:text-foreground"
-              title={copiedType === 'val' ? t('files.copied') : t('files.copyValue')}
             >
-              {copiedType === 'val' ? (
+              {copiedType === 'path' ? (
                 <Check className="size-2.5 text-terminal-green" />
               ) : (
-                <Copy className="size-2.5" />
+                <span className="text-terminal-blue">path</span>
               )}
             </button>
+          </ControlHintTooltip>
+          {!isContainer ? (
+            <ControlHintTooltip
+              title={copiedType === 'val' ? t('files.copied') : t('files.copyValue')}
+              side="top"
+              delayMs={350}
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void copyText(String(value), 'val');
+                }}
+                className="flex items-center gap-0.5 rounded px-1 text-[0.8em] text-foreground-subtle hover:bg-surface hover:text-foreground"
+              >
+                {copiedType === 'val' ? (
+                  <Check className="size-2.5 text-terminal-green" />
+                ) : (
+                  <Copy className="size-2.5" />
+                )}
+              </button>
+            </ControlHintTooltip>
           ) : null}
         </div>
       </div>
@@ -398,14 +409,15 @@ export const JsonPreview = memo(function JsonPreview({
             />
             <div className="absolute right-1 flex items-center gap-1">
               {isFiltered ? (
-                <button
-                  type="button"
-                  onClick={handleResetJq}
-                  className="rounded p-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
-                  title={t('files.resetJq')}
-                >
-                  <RotateCcw className="size-3" />
-                </button>
+                <ControlHintTooltip title={t('files.resetJq')} side="top">
+                  <button
+                    type="button"
+                    onClick={handleResetJq}
+                    className="rounded p-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
+                  >
+                    <RotateCcw className="size-3" />
+                  </button>
+                </ControlHintTooltip>
               ) : null}
               <button
                 type="button"
@@ -424,42 +436,45 @@ export const JsonPreview = memo(function JsonPreview({
 
           {/* 辅助按钮组 */}
           <div className="flex shrink-0 items-center gap-1 text-ui-xs select-none">
-            <button
-              type="button"
-              onClick={() => setExpandSignal((s) => s + 1)}
-              className="flex items-center gap-1 rounded border border-border/60 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
-              title={t('files.expandAll')}
-            >
-              <Maximize2 className="size-3" />
-              <span>{t('files.expandAll')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCollapseSignal((s) => s + 1)}
-              className="flex items-center gap-1 rounded border border-border/60 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
-              title={t('files.collapseAll')}
-            >
-              <Minimize2 className="size-3" />
-              <span>{t('files.collapseAll')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyAll}
-              className="flex items-center gap-1 rounded border border-border/60 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
-              title={copiedAll ? t('files.copied') : t('files.copyJson')}
-            >
-              {copiedAll ? (
-                <>
-                  <Check className="size-3 text-terminal-green" />
-                  <span className="text-terminal-green">{t('files.copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="size-3" />
-                  <span>{t('files.copyJson')}</span>
-                </>
-              )}
-            </button>
+            <ControlHintTooltip title={t('files.expandAll')} side="top">
+              <button
+                type="button"
+                onClick={() => setExpandSignal((s) => s + 1)}
+                className="flex items-center gap-1 rounded border border-border/60 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
+              >
+                <Maximize2 className="size-3" />
+                <span>{t('files.expandAll')}</span>
+              </button>
+            </ControlHintTooltip>
+            <ControlHintTooltip title={t('files.collapseAll')} side="top">
+              <button
+                type="button"
+                onClick={() => setCollapseSignal((s) => s + 1)}
+                className="flex items-center gap-1 rounded border border-border/60 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
+              >
+                <Minimize2 className="size-3" />
+                <span>{t('files.collapseAll')}</span>
+              </button>
+            </ControlHintTooltip>
+            <ControlHintTooltip title={copiedAll ? t('files.copied') : t('files.copyJson')} side="top">
+              <button
+                type="button"
+                onClick={handleCopyAll}
+                className="flex items-center gap-1 rounded border border-border/60 bg-background px-2 py-1 text-foreground-subtle hover:bg-hover hover:text-foreground"
+              >
+                {copiedAll ? (
+                  <>
+                    <Check className="size-3 text-terminal-green" />
+                    <span className="text-terminal-green">{t('files.copied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3" />
+                    <span>{t('files.copyJson')}</span>
+                  </>
+                )}
+              </button>
+            </ControlHintTooltip>
           </div>
         </div>
 
