@@ -325,6 +325,8 @@ pub fn run() {
 	            server_ops::server_ops_nginx_reload,
 	            server_ops::server_ops_nginx_read_file,
 	            server_ops::server_ops_nginx_save_file,
+	            server_ops::server_ops_jvm_list,
+	            server_ops::server_ops_jvm_diagnose,
 	            live_tail::live_tail_start,
 	            live_tail::live_tail_stop,
 	            config_backup::backup_pick_export_path,

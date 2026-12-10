@@ -971,6 +971,309 @@ pub async fn server_ops_nginx_save_file(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JvmProcessInfo {
+    pub pid: u32,
+    pub main_class: String,
+    pub args: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JvmGcStats {
+    pub s0: String,
+    pub s1: String,
+    pub eden: String,
+    pub old: String,
+    pub metaspace: String,
+    pub ccs: String,
+    pub ygc: String,
+    pub ygct: String,
+    pub fgc: String,
+    pub fgct: String,
+    pub gct: String,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JvmHotThread {
+    pub tid: u32,
+    pub nid_hex: String,
+    pub cpu_percent: String,
+    pub state: String,
+    pub thread_name: String,
+    pub stack_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JvmDiagnosisReport {
+    pub pid: u32,
+    pub gc: Option<JvmGcStats>,
+    pub hot_threads: Vec<JvmHotThread>,
+    pub deadlock_detected: bool,
+    pub jstack_full: String,
+    pub jmap_histo_top: String,
+}
+
+const JDK_PATH_SNIPPET: &str = r#"if [ -n "$JAVA_HOME" ] && [ -d "$JAVA_HOME/bin" ]; then PATH="$JAVA_HOME/bin:$PATH"; fi; if ! command -v jps >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then _jbin=$(dirname "$(readlink -f "$(command -v java)" 2>/dev/null || command -v java)"); PATH="$_jbin:$PATH"; fi"#;
+
+fn parse_jps_output(raw: &str) -> Vec<JvmProcessInfo> {
+    let mut items = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        let rest = parts.next().unwrap_or("").trim();
+        if rest.is_empty() || rest.starts_with("sun.tools.jps.") || rest.starts_with("jdk.jcmd.") {
+            continue;
+        }
+        let mut rest_parts = rest.splitn(2, char::is_whitespace);
+        let main_class = rest_parts.next().unwrap_or("").trim().to_string();
+        if main_class == "Jps" || main_class.ends_with(".Jps") {
+            continue;
+        }
+        let args = rest_parts.next().unwrap_or("").trim().to_string();
+        items.push(JvmProcessInfo {
+            pid,
+            main_class,
+            args,
+        });
+    }
+    items
+}
+
+fn parse_jstat_gcutil(raw: &str) -> Option<JvmGcStats> {
+    let mut lines = raw.lines().map(str::trim).filter(|l| !l.is_empty());
+    let header_line = lines.next()?;
+    let value_line = lines.next()?;
+    let headers: Vec<&str> = header_line.split_whitespace().collect();
+    let values: Vec<&str> = value_line.split_whitespace().collect();
+    if headers.len() < 8 || values.len() < headers.len() {
+        return None;
+    }
+    let find_col = |name: &str| -> String {
+        headers
+            .iter()
+            .position(|&h| h.eq_ignore_ascii_case(name))
+            .and_then(|idx| values.get(idx))
+            .map(|v| (*v).to_string())
+            .unwrap_or_else(|| "-".to_string())
+    };
+    Some(JvmGcStats {
+        s0: find_col("S0"),
+        s1: find_col("S1"),
+        eden: find_col("E"),
+        old: find_col("O"),
+        metaspace: find_col("M"),
+        ccs: find_col("CCS"),
+        ygc: find_col("YGC"),
+        ygct: find_col("YGCT"),
+        fgc: find_col("FGC"),
+        fgct: find_col("FGCT"),
+        gct: find_col("GCT"),
+        raw: raw.trim().to_string(),
+    })
+}
+
+fn parse_jstack_hot_threads(top_threads_raw: &str, jstack_raw: &str) -> Vec<JvmHotThread> {
+    let mut tid_cpus: Vec<(u32, String)> = Vec::new();
+    for line in top_threads_raw.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 2
+            && let Ok(tid) = cols[0].parse::<u32>()
+        {
+            tid_cpus.push((tid, cols[1].to_string()));
+        }
+    }
+
+    // 把 jstack 输出拆成按 `"..." ... nid=0x...` 开头的线程块
+    let mut blocks: Vec<(String, String, String, String)> = Vec::new();
+    let mut cur_nid = String::new();
+    let mut cur_name = String::new();
+    let mut cur_state = String::new();
+    let mut cur_lines: Vec<String> = Vec::new();
+
+    for line in jstack_raw.lines() {
+        if line.starts_with('"') && line.contains("nid=") {
+            if !cur_nid.is_empty() {
+                blocks.push((
+                    cur_nid.clone(),
+                    cur_name.clone(),
+                    cur_state.clone(),
+                    cur_lines.join("\n"),
+                ));
+            }
+            cur_lines.clear();
+            cur_name = line
+                .split('"')
+                .nth(1)
+                .unwrap_or("thread")
+                .to_string();
+            cur_nid = line
+                .split("nid=")
+                .nth(1)
+                .and_then(|s| s.split_whitespace().next())
+                .unwrap_or("")
+                .to_lowercase();
+            cur_state = String::new();
+            cur_lines.push(line.to_string());
+        } else if !cur_nid.is_empty() {
+            let trimmed = line.trim();
+            if cur_state.is_empty() && trimmed.starts_with("java.lang.Thread.State:") {
+                cur_state = trimmed
+                    .trim_start_matches("java.lang.Thread.State:")
+                    .trim()
+                    .to_string();
+            }
+            if !trimmed.is_empty() && cur_lines.len() < 18 {
+                cur_lines.push(line.to_string());
+            } else if trimmed.is_empty() && !cur_lines.is_empty() {
+                blocks.push((
+                    cur_nid.clone(),
+                    cur_name.clone(),
+                    cur_state.clone(),
+                    cur_lines.join("\n"),
+                ));
+                cur_nid.clear();
+            }
+        }
+    }
+    if !cur_nid.is_empty() {
+        blocks.push((cur_nid, cur_name, cur_state, cur_lines.join("\n")));
+    }
+
+    let mut result = Vec::new();
+    for (tid, cpu) in tid_cpus {
+        let nid_hex = format!("0x{:x}", tid);
+        if let Some((_, name, state, preview)) = blocks.iter().find(|(nid, _, _, _)| *nid == nid_hex)
+        {
+            result.push(JvmHotThread {
+                tid,
+                nid_hex,
+                cpu_percent: cpu,
+                state: if state.is_empty() {
+                    "RUNNABLE".to_string()
+                } else {
+                    state.clone()
+                },
+                thread_name: name.clone(),
+                stack_preview: preview.clone(),
+            });
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn server_ops_jvm_list(
+    host_id: i64,
+    state: State<'_, SftpState>,
+) -> Result<Vec<JvmProcessInfo>, String> {
+    let cmd = format!(
+        "LC_ALL=C sh -c '{JDK_PATH_SNIPPET}; if ! command -v jps >/dev/null 2>&1; then echo __NO_JPS__; exit 0; fi; jps -lv 2>&1'"
+    );
+    let (out, code) = exec_on_host(&state, host_id, &cmd, 12).await?;
+    if out.contains("__NO_JPS__") {
+        return Err("JDK tools (jps) not found on this host".to_string());
+    }
+    let items = parse_jps_output(&out);
+    if items.is_empty() && code.unwrap_or(0) != 0 && !out.trim().is_empty() {
+        return Err(out.trim().to_string());
+    }
+    Ok(items)
+}
+
+#[tauri::command]
+pub async fn server_ops_jvm_diagnose(
+    host_id: i64,
+    pid: u32,
+    include_histo: Option<bool>,
+    state: State<'_, SftpState>,
+) -> Result<JvmDiagnosisReport, String> {
+    let histo_cmd = if include_histo.unwrap_or(false) {
+        format!("echo __HISTO__; jmap -histo:live {pid} 2>&1 | head -n 45")
+    } else {
+        "echo __HISTO__".to_string()
+    };
+    let cmd = format!(
+        "LC_ALL=C sh -c '{JDK_PATH_SNIPPET}; echo __GC__; jstat -gcutil {pid} 2>&1; echo __TOP__; ps -L -p {pid} -o tid=,pcpu= --sort=-pcpu 2>/dev/null | head -n 15; echo __JSTACK__; jstack -l {pid} 2>&1; {histo_cmd}'"
+    );
+    let (out, _) = exec_on_host(&state, host_id, &cmd, 25).await?;
+
+    let mut gc_lines = Vec::new();
+    let mut top_lines = Vec::new();
+    let mut jstack_lines = Vec::new();
+    let mut histo_lines = Vec::new();
+
+    #[derive(Clone, Copy)]
+    enum Sec {
+        None,
+        Gc,
+        Top,
+        Jstack,
+        Histo,
+    }
+    let mut sec = Sec::None;
+    for line in out.lines() {
+        match line.trim() {
+            "__GC__" => {
+                sec = Sec::Gc;
+                continue;
+            }
+            "__TOP__" => {
+                sec = Sec::Top;
+                continue;
+            }
+            "__JSTACK__" => {
+                sec = Sec::Jstack;
+                continue;
+            }
+            "__HISTO__" => {
+                sec = Sec::Histo;
+                continue;
+            }
+            _ => {}
+        }
+        match sec {
+            Sec::Gc => gc_lines.push(line),
+            Sec::Top => top_lines.push(line),
+            Sec::Jstack => jstack_lines.push(line),
+            Sec::Histo => histo_lines.push(line),
+            Sec::None => {}
+        }
+    }
+
+    let gc_raw = gc_lines.join("\n");
+    let top_raw = top_lines.join("\n");
+    let jstack_full = jstack_lines.join("\n").trim().to_string();
+    let jmap_histo_top = histo_lines.join("\n").trim().to_string();
+
+    let gc = parse_jstat_gcutil(&gc_raw);
+    let hot_threads = parse_jstack_hot_threads(&top_raw, &jstack_full);
+    let deadlock_detected =
+        jstack_full.contains("Found one Java-level deadlock") || jstack_full.contains("deadlock:");
+
+    Ok(JvmDiagnosisReport {
+        pid,
+        gc,
+        hot_threads,
+        deadlock_detected,
+        jstack_full,
+        jmap_histo_top,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,5 +1388,29 @@ server {
             servers[0].locations[1].root.as_deref(),
             Some("/var/www/html")
         );
+    }
+
+    #[test]
+    fn parses_jps_gcutil_and_hot_threads() {
+        let jps_raw = "12345 com.example.OrderApp -Xmx2g\n67890 jdk.jcmd/sun.tools.jps.Jps -lv\n";
+        let procs = parse_jps_output(jps_raw);
+        assert_eq!(procs.len(), 1);
+        assert_eq!(procs[0].pid, 12345);
+        assert_eq!(procs[0].main_class, "com.example.OrderApp");
+        assert_eq!(procs[0].args, "-Xmx2g");
+
+        let gc_raw = "  S0     S1     E      O      M     CCS    YGC     YGCT    FGC    FGCT     GCT\n  0.00  50.00  42.10  68.55  94.20  90.10    120    1.234     3    0.456    1.690\n";
+        let gc = parse_jstat_gcutil(gc_raw).expect("gc stats");
+        assert_eq!(gc.eden, "42.10");
+        assert_eq!(gc.old, "68.55");
+        assert_eq!(gc.fgc, "3");
+
+        let top_raw = "12346 87.5\n";
+        let jstack_raw = "\"http-nio-8080-exec-1\" #24 daemon prio=5 os_prio=0 tid=0x0001 nid=0x303a runnable [0x000]\n   java.lang.Thread.State: RUNNABLE\n\tat com.example.HotLoop.run(HotLoop.java:42)\n\n";
+        let hot = parse_jstack_hot_threads(top_raw, jstack_raw);
+        assert_eq!(hot.len(), 1);
+        assert_eq!(hot[0].nid_hex, "0x303a");
+        assert_eq!(hot[0].cpu_percent, "87.5");
+        assert_eq!(hot[0].thread_name, "http-nio-8080-exec-1");
     }
 }

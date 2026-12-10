@@ -6,6 +6,7 @@ import {
   Cpu,
   FileCode2,
   FileText,
+  Flame,
   Globe,
   HardDrive,
   Network,
@@ -32,7 +33,46 @@ import { Spinner } from '@/components/ui/spinner';
 import { useHostsStore } from '@/hosts/HostsProvider';
 import { cn } from '@/lib/utils';
 
-type OpsTab = 'ports' | 'systemd' | 'docker' | 'nginx' | 'disk';
+type OpsTab = 'ports' | 'systemd' | 'docker' | 'nginx' | 'jvm' | 'disk';
+
+interface JvmProcessInfo {
+  pid: number;
+  mainClass: string;
+  args: string;
+}
+
+interface JvmGcStats {
+  s0: string;
+  s1: string;
+  eden: string;
+  old: string;
+  metaspace: string;
+  ccs: string;
+  ygc: string;
+  ygct: string;
+  fgc: string;
+  fgct: string;
+  gct: string;
+  raw: string;
+}
+
+interface JvmHotThread {
+  tid: number;
+  nidHex: string;
+  cpuPercent: string;
+  state: string;
+  threadName: string;
+  stackPreview: string;
+}
+
+interface JvmDiagnosisReport {
+  pid: number;
+  gc: JvmGcStats | null;
+  hotThreads: JvmHotThread[];
+  deadlockDetected: boolean;
+  jstackFull: string;
+  jmapHistoTop: string;
+}
 
 interface NginxLocationInfo {
   path: string;
@@ -159,6 +199,11 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
   const [nginxEditingContent, setNginxEditingContent] = useState('');
   const [nginxEditorLoading, setNginxEditorLoading] = useState(false);
   const [nginxSaving, setNginxSaving] = useState(false);
+  const [jvmProcesses, setJvmProcesses] = useState<JvmProcessInfo[]>([]);
+  const [selectedJvmPid, setSelectedJvmPid] = useState<number | null>(null);
+  const [jvmReport, setJvmReport] = useState<JvmDiagnosisReport | null>(null);
+  const [jvmDiagLoading, setJvmDiagLoading] = useState(false);
+  const [jvmSubTab, setJvmSubTab] = useState<'hot' | 'jstack' | 'histo'>('hot');
 
   const [journalUnit, setJournalUnit] = useState<string | null>(null);
   const [journalText, setJournalText] = useState('');
@@ -203,6 +248,9 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
       } else if (activeTab === 'nginx') {
         const res = await invoke<NginxOverview>('server_ops_nginx_overview', { hostId });
         setNginxOverview(res);
+      } else if (activeTab === 'jvm') {
+        const list = await invoke<JvmProcessInfo[]>('server_ops_jvm_list', { hostId });
+        setJvmProcesses(list);
       } else {
         const res = await invoke<ServerDiskOverview>('server_ops_disk_overview', {
           hostId,
@@ -419,6 +467,31 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     }
   }, [selectedHostId, nginxEditingPath, nginxEditingContent, loadCurrentTab]);
 
+  const handleJvmDiagnose = useCallback(
+    async (pid: number, includeHisto = false) => {
+      if (!selectedHostId) return;
+      setSelectedJvmPid(pid);
+      setJvmDiagLoading(true);
+      setError(null);
+      try {
+        const report = await invoke<JvmDiagnosisReport>('server_ops_jvm_diagnose', {
+          hostId: Number(selectedHostId),
+          pid,
+          includeHisto,
+        });
+        setJvmReport(report);
+        if (includeHisto && report.jmapHistoTop) {
+          setJvmSubTab('histo');
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setJvmDiagLoading(false);
+      }
+    },
+    [selectedHostId],
+  );
+
   const filteredPorts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return ports;
@@ -492,6 +565,17 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     );
   }, [nginxOverview, searchQuery]);
 
+  const filteredJvmProcesses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return jvmProcesses;
+    return jvmProcesses.filter(
+      (p) =>
+        String(p.pid).includes(q) ||
+        p.mainClass.toLowerCase().includes(q) ||
+        p.args.toLowerCase().includes(q),
+    );
+  }, [jvmProcesses, searchQuery]);
+
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {/* 顶部栏：主机选择 + Tab + 刷新 */}
@@ -518,6 +602,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                 { id: 'systemd', label: t('serverOps.tabSystemd'), icon: Activity },
                 { id: 'docker', label: t('serverOps.tabDocker'), icon: Box },
                 { id: 'nginx', label: t('serverOps.tabNginx'), icon: Globe },
+                { id: 'jvm', label: t('serverOps.tabJvm'), icon: Flame },
                 { id: 'disk', label: t('serverOps.tabDisk'), icon: HardDrive },
               ] as const
             ).map((tab) => {
@@ -1271,6 +1356,196 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                     )}
                   </div>
                 ) : null}
+              </div>
+            </div>
+          ) : activeTab === 'jvm' ? (
+            <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+              {/* 左侧 jps 进程列表 */}
+              <div className="flex w-[340px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
+                <div className="border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs font-semibold text-foreground">
+                  {t('serverOps.jvmProcesses')} ({filteredJvmProcesses.length})
+                </div>
+                <div className="min-h-0 flex-1 divide-y divide-border/30 overflow-y-auto">
+                  {filteredJvmProcesses.length === 0 ? (
+                    <div className="px-3 py-8 text-center text-ui-xs text-foreground-subtlest">
+                      {t('serverOps.jvmNoProcesses')}
+                    </div>
+                  ) : (
+                    filteredJvmProcesses.map((proc) => {
+                      const active = selectedJvmPid === proc.pid;
+                      return (
+                        <div
+                          key={proc.pid}
+                          className={cn(
+                            'flex flex-col gap-1.5 p-3 transition-colors',
+                            active ? 'bg-selected/60' : 'hover:bg-hover/40',
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="rounded bg-terminal-blue/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-terminal-blue">
+                              PID {proc.pid}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={jvmDiagLoading}
+                                onClick={() => void handleJvmDiagnose(proc.pid, false)}
+                              >
+                                {t('serverOps.jvmDiagnose')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                disabled={jvmDiagLoading}
+                                onClick={() => void handleJvmDiagnose(proc.pid, true)}
+                              >
+                                +Histo
+                              </Button>
+                            </div>
+                          </div>
+                          <div className="truncate font-mono text-ui-xs font-medium text-foreground">
+                            {proc.mainClass}
+                          </div>
+                          {proc.args ? (
+                            <div className="line-clamp-2 font-mono text-[10.5px] text-foreground-subtlest">
+                              {proc.args}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* 右侧诊断详情 */}
+              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden rounded-xl border border-border/70 bg-surface/40 p-3">
+                {jvmDiagLoading ? (
+                  <div className="flex flex-1 items-center justify-center gap-2 text-ui-xs text-foreground-subtle">
+                    <Spinner className="size-5" />
+                    <span>{t('serverOps.jvmCollecting')}</span>
+                  </div>
+                ) : !jvmReport ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2 text-foreground-subtlest">
+                    <Flame className="size-6 opacity-50" />
+                    <span className="text-ui-xs">{t('serverOps.jvmSelectHint')}</span>
+                  </div>
+                ) : (
+                  <>
+                    {jvmReport.deadlockDetected ? (
+                      <div className="flex items-center gap-2 rounded-lg border border-terminal-red/40 bg-terminal-red/15 px-3 py-2 text-ui-xs font-semibold text-terminal-red">
+                        <AlertCircle className="size-4 shrink-0" />
+                        <span>{t('serverOps.jvmDeadlockDetected')}</span>
+                      </div>
+                    ) : null}
+
+                    {/* jstat -gcutil 指标卡 */}
+                    {jvmReport.gc ? (
+                      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
+                        {[
+                          { label: 'Eden (E)', val: `${jvmReport.gc.eden}%` },
+                          { label: 'Old (O)', val: `${jvmReport.gc.old}%` },
+                          { label: 'Metaspace (M)', val: `${jvmReport.gc.metaspace}%` },
+                          { label: 'YGC / YGCT', val: `${jvmReport.gc.ygc} / ${jvmReport.gc.ygct}s` },
+                          { label: 'FGC / FGCT', val: `${jvmReport.gc.fgc} / ${jvmReport.gc.fgct}s` },
+                          { label: 'Total GCT', val: `${jvmReport.gc.gct}s` },
+                        ].map((card) => (
+                          <div
+                            key={card.label}
+                            className="flex flex-col gap-0.5 rounded-lg border border-border/60 bg-background/70 px-2.5 py-1.5"
+                          >
+                            <span className="text-[10.5px] text-foreground-subtlest">
+                              {card.label}
+                            </span>
+                            <span className="font-mono text-ui-xs font-semibold text-foreground">
+                              {card.val}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {/* 诊断子视图切换 */}
+                    <div className="flex items-center justify-between border-b border-border/50 pb-2">
+                      <div className="flex items-center gap-1">
+                        {(
+                          [
+                            { id: 'hot', label: `${t('serverOps.jvmHotThreads')} (${jvmReport.hotThreads.length})` },
+                            { id: 'jstack', label: 'Full jstack' },
+                            { id: 'histo', label: 'jmap -histo' },
+                          ] as const
+                        ).map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setJvmSubTab(st.id)}
+                            className={cn(
+                              'rounded px-2.5 py-1 text-ui-xs font-medium transition-colors',
+                              jvmSubTab === st.id
+                                ? 'bg-selected text-foreground shadow-xs'
+                                : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
+                            )}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="font-mono text-[11px] text-foreground-subtlest">
+                        PID {jvmReport.pid}
+                      </span>
+                    </div>
+
+                    <div className="min-h-0 flex-1 overflow-auto">
+                      {jvmSubTab === 'hot' ? (
+                        jvmReport.hotThreads.length === 0 ? (
+                          <div className="py-8 text-center text-ui-xs text-foreground-subtlest">
+                            {t('serverOps.jvmNoHotThreads')}
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            {jvmReport.hotThreads.map((th) => (
+                              <div
+                                key={th.tid}
+                                className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-background/60 p-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-ui-xs">
+                                  <div className="flex items-center gap-2 font-mono">
+                                    <span className="rounded bg-terminal-red/15 px-1.5 py-0.5 text-[11px] font-semibold text-terminal-red">
+                                      CPU {th.cpuPercent}%
+                                    </span>
+                                    <span className="text-terminal-blue">
+                                      tid={th.tid} (nid={th.nidHex})
+                                    </span>
+                                    <span className="font-semibold text-foreground">
+                                      {th.threadName}
+                                    </span>
+                                  </div>
+                                  <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-foreground-subtle">
+                                    {th.state}
+                                  </span>
+                                </div>
+                                <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre">
+                                  {th.stackPreview}
+                                </pre>
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      ) : jvmSubTab === 'jstack' ? (
+                        <pre className="font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                          {jvmReport.jstackFull || '-'}
+                        </pre>
+                      ) : (
+                        <pre className="font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                          {jvmReport.jmapHistoTop || t('serverOps.jvmHistoHint')}
+                        </pre>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           ) : (
