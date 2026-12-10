@@ -1274,6 +1274,294 @@ pub async fn server_ops_jvm_diagnose(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrontabEntry {
+    pub id: String,
+    pub source: String,
+    pub line_index: usize,
+    pub raw_line: String,
+    pub enabled: bool,
+    pub schedule: String,
+    pub command: String,
+    pub user: Option<String>,
+    pub description: String,
+    pub next_runs_ms: Vec<i64>,
+    pub editable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrontabOverview {
+    pub entries: Vec<CrontabEntry>,
+    pub raw_user_crontab: String,
+}
+
+fn expand_cron_macro(schedule: &str) -> Option<&'static str> {
+    match schedule.trim() {
+        "@yearly" | "@annually" => Some("0 0 1 1 *"),
+        "@monthly" => Some("0 0 1 * *"),
+        "@weekly" => Some("0 0 * * 0"),
+        "@daily" | "@midnight" => Some("0 0 * * *"),
+        "@hourly" => Some("0 * * * *"),
+        _ => None,
+    }
+}
+
+fn compute_cron_next_5(schedule: &str) -> Result<Vec<i64>, String> {
+    let trimmed = schedule.trim();
+    if trimmed == "@reboot" {
+        return Ok(Vec::new());
+    }
+    let normalized = expand_cron_macro(trimmed).unwrap_or(trimmed);
+    let cron = croner::parser::CronParser::builder()
+        .seconds(croner::parser::Seconds::Disallowed)
+        .dom_and_dow(true)
+        .build()
+        .parse(normalized)
+        .map_err(|e| format!("Invalid cron expression '{trimmed}': {e}"))?;
+    let now = chrono::Local::now();
+    let runs = cron
+        .iter_from(now, croner::Direction::Forward)
+        .take(5)
+        .map(|dt| dt.timestamp_millis())
+        .collect();
+    Ok(runs)
+}
+
+fn describe_cron_schedule(schedule: &str) -> String {
+    let s = schedule.trim();
+    match s {
+        "@reboot" => return "At system reboot".to_string(),
+        "@hourly" => return "Every hour (at :00)".to_string(),
+        "@daily" | "@midnight" => return "Daily at 00:00".to_string(),
+        "@weekly" => return "Weekly (Sunday 00:00)".to_string(),
+        "@monthly" => return "Monthly (1st 00:00)".to_string(),
+        "@yearly" | "@annually" => return "Yearly (Jan 1st 00:00)".to_string(),
+        _ => {}
+    }
+    let fields: Vec<&str> = s.split_whitespace().collect();
+    if fields.len() != 5 {
+        return s.to_string();
+    }
+    let (m, h, dom, mon, dow) = (fields[0], fields[1], fields[2], fields[3], fields[4]);
+    if m == "*" && h == "*" && dom == "*" && mon == "*" && dow == "*" {
+        return "Every minute".to_string();
+    }
+    if let Some(step) = m.strip_prefix("*/")
+        && h == "*"
+        && dom == "*"
+        && mon == "*"
+        && dow == "*"
+    {
+        return format!("Every {step} min");
+    }
+    if m.chars().all(|c| c.is_ascii_digit())
+        && h == "*"
+        && dom == "*"
+        && mon == "*"
+        && dow == "*"
+    {
+        return format!("Hourly at :{m:0>2}");
+    }
+    if m.chars().all(|c| c.is_ascii_digit())
+        && h.chars().all(|c| c.is_ascii_digit())
+        && dom == "*"
+        && mon == "*"
+    {
+        if dow == "*" {
+            return format!("Daily at {h:0>2}:{m:0>2}");
+        }
+        if dow == "1-5" {
+            return format!("Weekdays at {h:0>2}:{m:0>2}");
+        }
+    }
+    s.to_string()
+}
+
+fn parse_crontab_line(
+    source: &str,
+    line_index: usize,
+    raw_line: &str,
+    has_user_col: bool,
+) -> Option<CrontabEntry> {
+    let trimmed = raw_line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (enabled, body) = if let Some(after_hash) = trimmed.strip_prefix('#') {
+        (false, after_hash.trim())
+    } else {
+        (true, trimmed)
+    };
+    if body.is_empty() {
+        return None;
+    }
+    // 跳过环境变量设置如 SHELL=/bin/bash、PATH=...
+    if let Some(eq_pos) = body.find('=') {
+        let before_eq = &body[..eq_pos];
+        if !before_eq.contains(char::is_whitespace) && before_eq.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+    }
+
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    let (schedule, rest_idx) = if tokens.first().is_some_and(|t| t.starts_with('@')) {
+        let macro_tok = tokens[0];
+        if macro_tok != "@reboot" && expand_cron_macro(macro_tok).is_none() {
+            return None;
+        }
+        (macro_tok.to_string(), 1usize)
+    } else if tokens.len() >= 6 {
+        let expr = tokens[..5].join(" ");
+        if compute_cron_next_5(&expr).is_err() {
+            return None;
+        }
+        (expr, 5usize)
+    } else {
+        return None;
+    };
+
+    let (user, command) = if has_user_col {
+        if tokens.len() <= rest_idx + 1 {
+            return None;
+        }
+        (
+            Some(tokens[rest_idx].to_string()),
+            tokens[rest_idx + 1..].join(" "),
+        )
+    } else {
+        if tokens.len() <= rest_idx {
+            return None;
+        }
+        (None, tokens[rest_idx..].join(" "))
+    };
+
+    let next_runs_ms = compute_cron_next_5(&schedule).unwrap_or_default();
+    let description = describe_cron_schedule(&schedule);
+
+    Some(CrontabEntry {
+        id: format!("{source}:{line_index}"),
+        source: source.to_string(),
+        line_index,
+        raw_line: raw_line.to_string(),
+        enabled,
+        schedule,
+        command,
+        user,
+        description,
+        next_runs_ms,
+        editable: source == "user",
+    })
+}
+
+fn parse_crontab_entries(source: &str, raw: &str, has_user_col: bool) -> Vec<CrontabEntry> {
+    raw.lines()
+        .enumerate()
+        .filter_map(|(idx, line)| parse_crontab_line(source, idx, line, has_user_col))
+        .collect()
+}
+
+#[tauri::command]
+pub async fn server_ops_crontab_list(
+    host_id: i64,
+    state: State<'_, SftpState>,
+) -> Result<CrontabOverview, String> {
+    let cmd = "LC_ALL=C sh -c 'echo __USER_CRON__; crontab -l 2>/dev/null || true; for f in /etc/cron.d/*; do [ -f \"$f\" ] && echo \"__CROND__:$f\" && cat \"$f\" 2>/dev/null; done'";
+    let (out, _) = exec_on_host(&state, host_id, cmd, 12).await?;
+
+    let mut user_lines: Vec<&str> = Vec::new();
+    let mut crond_files: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut in_user = false;
+
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if trimmed == "__USER_CRON__" {
+            in_user = true;
+            continue;
+        }
+        if let Some(path) = trimmed.strip_prefix("__CROND__:") {
+            in_user = false;
+            crond_files.push((path.trim().to_string(), Vec::new()));
+            continue;
+        }
+        if in_user {
+            user_lines.push(line);
+        } else if let Some((_, lines)) = crond_files.last_mut() {
+            lines.push(line);
+        }
+    }
+
+    let raw_user_crontab = user_lines.join("\n");
+    let mut entries = parse_crontab_entries("user", &raw_user_crontab, false);
+    for (path, lines) in crond_files {
+        let content = lines.join("\n");
+        entries.extend(parse_crontab_entries(&path, &content, true));
+    }
+
+    Ok(CrontabOverview {
+        entries,
+        raw_user_crontab,
+    })
+}
+
+#[tauri::command]
+pub async fn server_ops_crontab_save_user(
+    host_id: i64,
+    raw_crontab: String,
+    state: State<'_, SftpState>,
+) -> Result<(), String> {
+    let hid = usize::try_from(host_id).map_err(|_| format!("Invalid host_id: {host_id}"))?;
+    let session_id = hid.to_string();
+    let ssh = match get_sftp_ssh_handle(&state, &session_id).await {
+        Some(h) => h,
+        None => {
+            let chain = resolve_host_chain(hid)?;
+            connect_sftp_with_state(&state, &session_id, chain).await?;
+            get_sftp_ssh_handle(&state, &session_id)
+                .await
+                .ok_or_else(|| "SSH connection unavailable".to_string())?
+        }
+    };
+
+    if raw_crontab.trim().is_empty() {
+        let _ = exec_on_host(&state, host_id, "crontab -r 2>/dev/null || true", 10).await?;
+        return Ok(());
+    }
+
+    let mut payload = raw_crontab.replace("\r\n", "\n");
+    if !payload.ends_with('\n') {
+        payload.push('\n');
+    }
+    let (out, code) = sftp_exec_with_stdin(&ssh, "crontab - 2>&1", payload.as_bytes(), 12).await?;
+    if code.unwrap_or(0) != 0 {
+        return Err(if out.trim().is_empty() {
+            "crontab update failed".to_string()
+        } else {
+            out.trim().to_string()
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrontabPreviewResult {
+    pub description: String,
+    pub next_runs_ms: Vec<i64>,
+}
+
+#[tauri::command]
+pub fn server_ops_crontab_preview(schedule: String) -> Result<CrontabPreviewResult, String> {
+    let next_runs_ms = compute_cron_next_5(&schedule)?;
+    let description = describe_cron_schedule(&schedule);
+    Ok(CrontabPreviewResult {
+        description,
+        next_runs_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1412,5 +1700,31 @@ server {
         assert_eq!(hot[0].nid_hex, "0x303a");
         assert_eq!(hot[0].cpu_percent, "87.5");
         assert_eq!(hot[0].thread_name, "http-nio-8080-exec-1");
+    }
+
+    #[test]
+    fn parses_crontab_entries_and_computes_next_runs() {
+        let raw = "\
+# Regular comment header
+SHELL=/bin/bash
+*/5 * * * * /usr/local/bin/check.sh >> /var/log/check.log 2>&1
+# 0 2 * * * /usr/local/bin/backup.sh
+@daily /usr/local/bin/cleanup.sh
+";
+        let entries = parse_crontab_entries("user", raw, false);
+        assert_eq!(entries.len(), 3);
+        assert!(entries[0].enabled);
+        assert_eq!(entries[0].schedule, "*/5 * * * *");
+        assert_eq!(entries[0].next_runs_ms.len(), 5);
+        assert!(!entries[1].enabled);
+        assert_eq!(entries[1].schedule, "0 2 * * *");
+        assert_eq!(entries[2].schedule, "@daily");
+        assert_eq!(entries[2].next_runs_ms.len(), 5);
+
+        let crond = "15 3 * * 1-5 root /usr/bin/certbot renew --quiet\n";
+        let crond_entries = parse_crontab_entries("/etc/cron.d/certbot", crond, true);
+        assert_eq!(crond_entries.len(), 1);
+        assert_eq!(crond_entries[0].user.as_deref(), Some("root"));
+        assert!(!crond_entries[0].editable);
     }
 }

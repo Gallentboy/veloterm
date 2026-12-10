@@ -2,15 +2,19 @@ import {
   Activity,
   AlertCircle,
   Box,
+  CalendarClock,
   CheckCircle2,
   Cpu,
+  Edit2,
   FileCode2,
   FileText,
   Flame,
   Globe,
   HardDrive,
   Network,
+  Pause,
   Play,
+  Plus,
   RefreshCw,
   RotateCw,
   Save,
@@ -20,6 +24,7 @@ import {
   Skull,
   Square,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
@@ -33,7 +38,31 @@ import { Spinner } from '@/components/ui/spinner';
 import { useHostsStore } from '@/hosts/HostsProvider';
 import { cn } from '@/lib/utils';
 
-type OpsTab = 'ports' | 'systemd' | 'docker' | 'nginx' | 'jvm' | 'disk';
+type OpsTab = 'ports' | 'systemd' | 'docker' | 'nginx' | 'jvm' | 'crontab' | 'disk';
+
+interface CrontabEntry {
+  id: string;
+  source: string;
+  lineIndex: number;
+  rawLine: string;
+  enabled: boolean;
+  schedule: string;
+  command: string;
+  user: string | null;
+  description: string;
+  nextRunsMs: number[];
+  editable: boolean;
+}
+
+interface CrontabOverview {
+  entries: CrontabEntry[];
+  rawUserCrontab: string;
+}
+
+interface CrontabPreviewResult {
+  description: string;
+  nextRunsMs: number[];
+}
 
 interface JvmProcessInfo {
   pid: number;
@@ -204,6 +233,14 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
   const [jvmReport, setJvmReport] = useState<JvmDiagnosisReport | null>(null);
   const [jvmDiagLoading, setJvmDiagLoading] = useState(false);
   const [jvmSubTab, setJvmSubTab] = useState<'hot' | 'jstack' | 'histo'>('hot');
+  const [crontabOverview, setCrontabOverview] = useState<CrontabOverview | null>(null);
+  const [cronEditingLine, setCronEditingLine] = useState<number | null>(null);
+  const [cronSchedule, setCronSchedule] = useState('*/5 * * * *');
+  const [cronCommand, setCronCommand] = useState('');
+  const [cronPreview, setCronPreview] = useState<CrontabPreviewResult | null>(null);
+  const [cronPreviewError, setCronPreviewError] = useState<string | null>(null);
+  const [cronSaving, setCronSaving] = useState(false);
+  const [cronDeleteTarget, setCronDeleteTarget] = useState<CrontabEntry | null>(null);
 
   const [journalUnit, setJournalUnit] = useState<string | null>(null);
   const [journalText, setJournalText] = useState('');
@@ -251,6 +288,9 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
       } else if (activeTab === 'jvm') {
         const list = await invoke<JvmProcessInfo[]>('server_ops_jvm_list', { hostId });
         setJvmProcesses(list);
+      } else if (activeTab === 'crontab') {
+        const res = await invoke<CrontabOverview>('server_ops_crontab_list', { hostId });
+        setCrontabOverview(res);
       } else {
         const res = await invoke<ServerDiskOverview>('server_ops_disk_overview', {
           hostId,
@@ -492,6 +532,110 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     [selectedHostId],
   );
 
+  useEffect(() => {
+    if (activeTab !== 'crontab') return;
+    if (!cronSchedule.trim()) {
+      setCronPreview(null);
+      setCronPreviewError(null);
+      return;
+    }
+    let cancelled = false;
+    void invoke<CrontabPreviewResult>('server_ops_crontab_preview', { schedule: cronSchedule })
+      .then((res) => {
+        if (!cancelled) {
+          setCronPreview(res);
+          setCronPreviewError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCronPreview(null);
+          setCronPreviewError(err instanceof Error ? err.message : String(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, cronSchedule]);
+
+  const handleCrontabSaveEntry = useCallback(async () => {
+    if (!selectedHostId || !cronSchedule.trim() || !cronCommand.trim()) return;
+    setCronSaving(true);
+    setError(null);
+    try {
+      const lines = (crontabOverview?.rawUserCrontab ?? '').split('\n');
+      const newLine = `${cronSchedule.trim()} ${cronCommand.trim()}`;
+      if (cronEditingLine !== null && cronEditingLine >= 0 && cronEditingLine < lines.length) {
+        lines[cronEditingLine] = newLine;
+      } else {
+        if (lines.length === 1 && lines[0] === '') lines[0] = newLine;
+        else lines.push(newLine);
+      }
+      await invoke('server_ops_crontab_save_user', {
+        hostId: Number(selectedHostId),
+        rawCrontab: lines.join('\n'),
+      });
+      setCronEditingLine(null);
+      setCronCommand('');
+      await loadCurrentTab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCronSaving(false);
+    }
+  }, [selectedHostId, cronSchedule, cronCommand, crontabOverview, cronEditingLine, loadCurrentTab]);
+
+  const handleCrontabToggle = useCallback(
+    async (entry: CrontabEntry) => {
+      if (!selectedHostId || !entry.editable) return;
+      setCronSaving(true);
+      setError(null);
+      try {
+        const lines = (crontabOverview?.rawUserCrontab ?? '').split('\n');
+        const idx = entry.lineIndex;
+        if (idx >= 0 && idx < lines.length) {
+          const cur = lines[idx].trimStart();
+          lines[idx] = entry.enabled
+            ? `# ${cur}`
+            : cur.replace(/^#\s*/, '');
+        }
+        await invoke('server_ops_crontab_save_user', {
+          hostId: Number(selectedHostId),
+          rawCrontab: lines.join('\n'),
+        });
+        await loadCurrentTab();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setCronSaving(false);
+      }
+    },
+    [selectedHostId, crontabOverview, loadCurrentTab],
+  );
+
+  const handleCrontabDeleteConfirm = useCallback(async () => {
+    if (!selectedHostId || !cronDeleteTarget?.editable) return;
+    setCronSaving(true);
+    setError(null);
+    try {
+      const lines = (crontabOverview?.rawUserCrontab ?? '').split('\n');
+      const idx = cronDeleteTarget.lineIndex;
+      if (idx >= 0 && idx < lines.length) {
+        lines.splice(idx, 1);
+      }
+      await invoke('server_ops_crontab_save_user', {
+        hostId: Number(selectedHostId),
+        rawCrontab: lines.join('\n'),
+      });
+      setCronDeleteTarget(null);
+      await loadCurrentTab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCronSaving(false);
+    }
+  }, [selectedHostId, cronDeleteTarget, crontabOverview, loadCurrentTab]);
+
   const filteredPorts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return ports;
@@ -576,6 +720,19 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
     );
   }, [jvmProcesses, searchQuery]);
 
+  const filteredCrontabEntries = useMemo(() => {
+    const list = crontabOverview?.entries ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (e) =>
+        e.schedule.toLowerCase().includes(q) ||
+        e.command.toLowerCase().includes(q) ||
+        e.source.toLowerCase().includes(q) ||
+        e.description.toLowerCase().includes(q),
+    );
+  }, [crontabOverview, searchQuery]);
+
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       {/* 顶部栏：主机选择 + Tab + 刷新 */}
@@ -603,6 +760,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                 { id: 'docker', label: t('serverOps.tabDocker'), icon: Box },
                 { id: 'nginx', label: t('serverOps.tabNginx'), icon: Globe },
                 { id: 'jvm', label: t('serverOps.tabJvm'), icon: Flame },
+                { id: 'crontab', label: t('serverOps.tabCrontab'), icon: CalendarClock },
                 { id: 'disk', label: t('serverOps.tabDisk'), icon: HardDrive },
               ] as const
             ).map((tab) => {
@@ -1548,6 +1706,184 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                 )}
               </div>
             </div>
+          ) : activeTab === 'crontab' ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+              {/* 新增 / 编辑定时任务栏 + 实时 Cron 推演 */}
+              <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-surface/40 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={cronSchedule}
+                    onChange={(e) => setCronSchedule(e.target.value)}
+                    placeholder="*/5 * * * *"
+                    className="h-8 w-44 rounded-md border border-border/70 bg-background px-2.5 font-mono text-ui-xs outline-none focus:border-terminal-blue"
+                  />
+                  <input
+                    type="text"
+                    value={cronCommand}
+                    onChange={(e) => setCronCommand(e.target.value)}
+                    placeholder={t('serverOps.cronCmdPlaceholder')}
+                    className="h-8 min-w-[260px] flex-1 rounded-md border border-border/70 bg-background px-2.5 font-mono text-ui-xs outline-none focus:border-terminal-blue"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={cronSaving || !cronSchedule.trim() || !cronCommand.trim() || cronPreviewError !== null}
+                    onClick={() => void handleCrontabSaveEntry()}
+                  >
+                    <Plus className="size-3.5" />
+                    <span>
+                      {cronEditingLine !== null ? t('serverOps.cronUpdateBtn') : t('serverOps.cronAddBtn')}
+                    </span>
+                  </Button>
+                  {cronEditingLine !== null ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setCronEditingLine(null);
+                        setCronCommand('');
+                      }}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                  ) : null}
+                </div>
+
+                {cronPreviewError ? (
+                  <div className="text-[11px] text-terminal-red">{cronPreviewError}</div>
+                ) : cronPreview ? (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="rounded bg-terminal-blue/15 px-2 py-0.5 font-semibold text-terminal-blue">
+                      {cronPreview.description}
+                    </span>
+                    <span className="text-foreground-subtlest">{t('serverOps.cronNext5')}:</span>
+                    {cronPreview.nextRunsMs.map((ms, idx) => (
+                      <span
+                        key={idx}
+                        className="rounded bg-surface px-1.5 py-0.5 font-mono text-foreground-subtle"
+                      >
+                        {new Date(ms).toLocaleString()}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Crontab 任务列表 */}
+              <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-border/70 bg-surface/40 p-3">
+                {filteredCrontabEntries.length === 0 ? (
+                  <div className="py-10 text-center text-ui-xs text-foreground-subtlest">
+                    {t('serverOps.cronEmpty')}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {filteredCrontabEntries.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className={cn(
+                          'flex flex-col gap-1.5 rounded-xl border p-3 transition-colors',
+                          entry.enabled
+                            ? 'border-border/70 bg-background/60'
+                            : 'border-border/40 bg-surface/30 opacity-65',
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+                                entry.enabled
+                                  ? 'bg-terminal-green/15 text-terminal-green'
+                                  : 'bg-surface text-foreground-subtlest',
+                              )}
+                            >
+                              {entry.enabled ? t('serverOps.cronEnabled') : t('serverOps.cronDisabled')}
+                            </span>
+                            <span className="rounded bg-terminal-blue/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-terminal-blue">
+                              {entry.schedule}
+                            </span>
+                            <span className="text-ui-xs font-medium text-foreground">
+                              {entry.description}
+                            </span>
+                            <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtlest">
+                              {entry.source}
+                              {entry.user ? ` (${entry.user})` : ''}
+                            </span>
+                          </div>
+
+                          {entry.editable ? (
+                            <div className="inline-flex items-center gap-0.5">
+                              <ControlHintTooltip
+                                title={entry.enabled ? t('serverOps.cronDisable') : t('serverOps.cronEnable')}
+                                side="top"
+                              >
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={cronSaving}
+                                  onClick={() => void handleCrontabToggle(entry)}
+                                  className={cn(
+                                    'size-6',
+                                    entry.enabled ? 'text-warning' : 'text-terminal-green',
+                                  )}
+                                >
+                                  {entry.enabled ? <Pause className="size-3" /> : <Play className="size-3" />}
+                                </Button>
+                              </ControlHintTooltip>
+                              <ControlHintTooltip title={t('serverOps.cronEdit')} side="top">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setCronEditingLine(entry.lineIndex);
+                                    setCronSchedule(entry.schedule);
+                                    setCronCommand(entry.command);
+                                  }}
+                                  className="size-6 text-terminal-blue"
+                                >
+                                  <Edit2 className="size-3" />
+                                </Button>
+                              </ControlHintTooltip>
+                              <ControlHintTooltip title={t('serverOps.cronDelete')} side="top">
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={cronSaving}
+                                  onClick={() => setCronDeleteTarget(entry)}
+                                  className="size-6 text-terminal-red"
+                                >
+                                  <Trash2 className="size-3" />
+                                </Button>
+                              </ControlHintTooltip>
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="rounded bg-surface/70 px-2.5 py-1.5 font-mono text-[11px] break-all text-foreground">
+                          {entry.command}
+                        </div>
+
+                        {entry.nextRunsMs.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-foreground-subtlest">
+                            <span>{t('serverOps.cronNext5')}:</span>
+                            {entry.nextRunsMs.map((ms, idx) => (
+                              <span key={idx} className="rounded bg-surface px-1.5 py-0.5 font-mono">
+                                {new Date(ms).toLocaleString()}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
               {/* 挂载点空间与 inode */}
@@ -1640,6 +1976,17 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
         busy={killBusy}
         onConfirm={() => void handleKillConfirm()}
         onCancel={() => setKillConfirm(null)}
+      />
+
+      <ConfirmDialog
+        open={cronDeleteTarget !== null}
+        title={t('serverOps.cronDeleteTitle')}
+        description={t('serverOps.cronDeleteDesc')}
+        detail={cronDeleteTarget ? `${cronDeleteTarget.schedule} ${cronDeleteTarget.command}` : undefined}
+        confirmLabel={t('serverOps.cronDelete')}
+        busy={cronSaving}
+        onConfirm={() => void handleCrontabDeleteConfirm()}
+        onCancel={() => setCronDeleteTarget(null)}
       />
     </section>
   );
