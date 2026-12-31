@@ -367,7 +367,10 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
         <div className="flex shrink-0 items-center gap-2 rounded-lg border border-terminal-green/30 bg-terminal-green/10 px-3 py-2 text-ui-xs text-terminal-green">
           <CheckCircle2 className="size-4 shrink-0" />
           <span className="font-medium">
-            已成功清理 {spaceCleanSummary.deletedFiles} 个历史文件与目录，释放磁盘空间 {formatBytes(spaceCleanSummary.freedBytes)}！
+            {t('maven.spaceCleanSuccess', {
+              files: spaceCleanSummary.deletedFiles,
+              bytes: formatBytes(spaceCleanSummary.freedBytes),
+            })}
           </span>
         </div>
       ) : null}
@@ -404,9 +407,12 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-surface/20 px-3 py-2 text-ui-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-foreground">
-                      共发现 {scanResult.totalFiles} 个垃圾文件 ({formatBytes(scanResult.totalBytes)})
+                      {t('maven.brokenFoundSummary', {
+                        files: scanResult.totalFiles,
+                        bytes: formatBytes(scanResult.totalBytes),
+                      })}
                     </span>
-                    <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                    <div className="flex items-center gap-1.5 font-mono text-ui-2xs">
                       {scanResult.lastUpdatedCount > 0 ? (
                         <Button
                           variant="outline"
@@ -474,7 +480,7 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                   </div>
                 </div>
 
-                <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto divide-y divide-border/30 px-3 py-1 font-mono text-[11px]">
+                <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto divide-y divide-border/30 px-3 py-1 font-mono text-ui-2xs">
                   {scanResult.files.map((file: BrokenCacheItem) => {
                     const isChecked = selectedPaths.has(file.path);
                     return (
@@ -492,7 +498,7 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                         />
                         <span
                           className={cn(
-                            'rounded px-1.5 py-0.2 text-[10px] font-sans font-medium shrink-0',
+                            'rounded px-1.5 py-0.2 text-ui-xs font-sans font-medium shrink-0',
                             file.kind === 'lastUpdated'
                               ? 'bg-destructive/15 text-destructive border border-destructive/25'
                               : file.kind === 'part'
@@ -523,7 +529,7 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 text-foreground-subtlest select-none p-6">
               <Sparkles className="size-8 opacity-40" />
-              <p className="text-ui-sm">点击右上角「开始扫描垃圾」对本地仓库进行全面体检</p>
+              <p className="text-ui-sm">{t('maven.brokenEmptyHint', '点击右上角「开始扫描垃圾」对本地仓库进行全面体检')}</p>
             </div>
           )}
         </div>
@@ -535,13 +541,13 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
               <span className="text-ui-xs font-semibold text-foreground">
                 {t('maven.subTabSpace')}
               </span>
-              <div className="flex items-center gap-1 text-[11px] text-foreground-subtle">
+              <div className="flex items-center gap-1 text-ui-2xs text-foreground-subtle">
                 <span>{t('maven.minVersionsLabel')}:</span>
                 <input
                   value={minVersions}
                   onChange={(e) => setMinVersions(e.target.value.replace(/\D/g, ''))}
                   placeholder="5"
-                  className="h-6 w-12 rounded border border-border/60 bg-input px-1.5 text-center font-mono text-[11px] text-foreground outline-none focus:border-border-hover"
+                  className="h-6 w-12 rounded border border-border/60 bg-input px-1.5 text-center font-mono text-ui-2xs text-foreground outline-none focus:border-border-hover"
                 />
               </div>
             </div>
@@ -570,17 +576,22 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                     </span>
                   </div>
                   <div>
-                    <span className="text-foreground-subtler">冗余构件数: </span>
+                    <span className="text-foreground-subtler">
+                      {t('maven.redundantCountLabel', '冗余构件数: ')}
+                    </span>
                     <span className="font-mono font-semibold text-warning">
-                      {spaceResult.redundantArtifacts.length} 个
+                      {t('maven.redundantCountValue', { count: spaceResult.redundantArtifacts.length })}
                     </span>
                   </div>
                 </div>
 
                 {spaceResult.redundantArtifacts.length > 0 ? (
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-foreground-subtle">
-                      已选 {selectedVersionDirs.size} 个历史版本 (可释放 {formatBytes(totalRedundantSelectedBytes)})
+                    <span className="text-ui-2xs text-foreground-subtle">
+                      {t('maven.selectedHistoricalSummary', {
+                        count: selectedVersionDirs.size,
+                        bytes: formatBytes(totalRedundantSelectedBytes),
+                      })}
                     </span>
                     <Button
                       variant="destructive"
@@ -609,7 +620,7 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                         ? Math.min(100, Math.round((g.totalBytes / spaceResult.totalRepoBytes) * 100))
                         : 0;
                       return (
-                        <div key={g.group} className="py-2 text-[11px]">
+                        <div key={g.group} className="py-2 text-ui-2xs">
                           <div className="flex items-center justify-between gap-1">
                             <span className="truncate font-mono font-medium text-foreground">
                               {g.group}
@@ -625,7 +636,7 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
-                            <span className="font-mono text-[10px] w-7 text-right">{pct}%</span>
+                            <span className="font-mono text-ui-xs w-7 text-right">{pct}%</span>
                           </div>
                         </div>
                       );
@@ -638,7 +649,7 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                   <div className="border-b border-border/30 px-3 py-1.5 text-ui-xs font-medium text-foreground-subtle">
                     {t('maven.redundantTitle', { min: minVersions })}
                   </div>
-                  <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto divide-y divide-border/20 p-2 font-mono text-[11px]">
+                  <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto divide-y divide-border/20 p-2 font-mono text-ui-2xs">
                     {spaceResult.redundantArtifacts.length === 0 ? (
                       <div className="flex h-full flex-col items-center justify-center gap-2 text-terminal-green select-none p-6">
                         <ShieldCheck className="size-10 opacity-70" />
@@ -678,12 +689,12 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                                 <span className="font-medium text-foreground">
                                   {group.artifact}
                                 </span>
-                                <span className="ml-1.5 text-foreground-subtlest text-[10px]">
+                                <span className="ml-1.5 text-foreground-subtlest text-ui-xs">
                                   ({group.group})
                                 </span>
                               </div>
-                              <span className="rounded bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning border border-warning/20">
-                                {group.versions.length} 个版本
+                              <span className="rounded bg-warning/10 px-1.5 py-0.5 text-ui-xs text-warning border border-warning/20">
+                                {t('maven.versionsCount', { count: group.versions.length })}
                               </span>
                               <span className="text-foreground-subtle tabular-nums font-semibold">
                                 {formatBytes(group.totalBytes)}
@@ -723,13 +734,13 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
                                           {v.version}
                                         </span>
                                         {v.isLatest ? (
-                                          <span className="rounded bg-terminal-green/15 px-1.5 py-0.2 text-[10px] font-sans font-medium text-terminal-green border border-terminal-green/30">
+                                          <span className="rounded bg-terminal-green/15 px-1.5 py-0.2 text-ui-xs font-sans font-medium text-terminal-green border border-terminal-green/30">
                                             🛡️ {t('maven.keepLatestHint')}
                                           </span>
                                         ) : null}
                                       </div>
-                                      <span className="text-foreground-subtlest tabular-nums text-[10px]">
-                                        {formatBytes(v.totalBytes)} ({v.fileCount} 文件)
+                                      <span className="text-foreground-subtlest tabular-nums text-ui-xs">
+                                        {formatBytes(v.totalBytes)} ({t('maven.filesCount', { count: v.fileCount })})
                                       </span>
                                     </div>
                                   );
@@ -747,7 +758,7 @@ export function RepoCleanTab({ defaultRepoPath }: { defaultRepoPath?: string | n
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 text-foreground-subtlest select-none p-6">
               <Archive className="size-8 opacity-40" />
-              <p className="text-ui-sm">点击右上角「分析仓库体积与多版本」透视大目录与冗余版本</p>
+              <p className="text-ui-sm">{t('maven.spaceEmptyHint', '点击右上角「分析仓库体积与多版本」透视大目录与冗余版本')}</p>
             </div>
           )}
         </div>

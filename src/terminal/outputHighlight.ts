@@ -74,8 +74,47 @@ const DIFF_HUNK = /^(@@.*@@)$/;
 /** ls -l 的权限位行（`-rw-r--r-- ...`）——与 diff 删除行同形，显式排除 */
 const LS_PERM_LINE = /^\s*[-dl][rwxsStT+-]{9}(\s|$)/;
 
-/** 已含 ANSI 前景色码 → 跳过整行 */
-const HAS_ANSI_FG = /\x1b\[(3|4|9|10)[0-9]m/;
+/** CSI SGR 序列（`ESC[ params m`）；params 可含 `;` 与 `:`（ISO 8613-6 扩展色） */
+const SGR_SEQUENCE = /\x1b\[([0-9;:]*)m/g;
+
+/**
+ * SGR 参数串是否设置前景色：30-37 / 90-97 / 38;5;n / 38;2;r;g;b
+ * （含冒号形 38:5:n / 38:2:...）。背景色（40-47 / 100-107 / 48;...）与重置 39/49 不算。
+ */
+function sgrSetsForeground(params: string): boolean {
+  if (!params) return false;
+  const parts = params.split(';');
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? '';
+    const sub = part.split(':');
+    const code = sub[0] === '' ? 0 : Number(sub[0]);
+    if (!Number.isFinite(code)) continue;
+    if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+      return true;
+    }
+    if (code === 38) {
+      if (sub.length > 1) {
+        const mode = Number(sub[1]);
+        if (mode === 5 || mode === 2) return true;
+        continue;
+      }
+      const mode = i + 1 < parts.length ? Number(parts[i + 1]) : Number.NaN;
+      if (mode === 5 || mode === 2) return true;
+    }
+  }
+  return false;
+}
+
+/** 行内含 ANSI 前景色设置 → 跳过整行（组合 SGR / 256 色 / 真彩色均覆盖） */
+function hasAnsiForeground(line: string): boolean {
+  if (!line.includes('\x1b[')) return false;
+  SGR_SEQUENCE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SGR_SEQUENCE.exec(line)) !== null) {
+    if (sgrSetsForeground(match[1] ?? '')) return true;
+  }
+  return false;
+}
 
 /**
  * 行内含「字符串型转义序列」起点（OSC `]` / DCS `P` / APC `_` / SOS `X` / PM `^`）
@@ -92,7 +131,7 @@ const HAS_STRING_SEQ = /\x1b[\]P_X^]/;
  */
 function highlightLine(line: string): string {
   if (line.length > 8192) return line; // 超长行跳过（性能兑底）
-  if (HAS_ANSI_FG.test(line)) return line; // 程序已着色，跳过
+  if (hasAnsiForeground(line)) return line; // 程序已着色，跳过
   if (HAS_STRING_SEQ.test(line)) return line; // OSC/DCS/APC 载荷不可注入（宁可漏不可错）
   if (LS_PERM_LINE.test(line)) return line;
 

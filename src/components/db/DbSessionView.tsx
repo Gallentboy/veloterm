@@ -515,6 +515,8 @@ export function DbSessionView({
   const resizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   const sessionIdRef = useRef<string | null>(null);
+  /** 组件是否已卸载：晚到的建连结果据此立即释放后端会话，避免泄漏 */
+  const disposedRef = useRef(false);
   /** SQL 编辑器命令句柄（工具栏「格式化」按钮调 format()） */
   const sqlEditorRef = useRef<SqlEditorHandle | null>(null);
   /** 最近一次树状态：刷新按钮按它恢复展开态/已加载内容（不进 useCallback 依赖） */
@@ -687,6 +689,11 @@ export function DbSessionView({
       setConnectError(null);
       try {
         const sessionMeta = await dbConnect(connection.id);
+        if (disposedRef.current) {
+          // 建连返回晚于卸载：立即断开刚建立的后端会话（cleanup 时 sessionIdRef 尚未赋值）
+          void dbDisconnect(sessionMeta.sessionId).catch(() => undefined);
+          return;
+        }
         sessionIdRef.current = sessionMeta.sessionId;
         setMeta(sessionMeta);
         // 引擎适配的欢迎语句：Oracle 方言无 FROM 不可查（SELECT 1 报 ORA-00923），
@@ -718,10 +725,14 @@ export function DbSessionView({
           });
         await catalogLoad(sessionMeta.sessionId, sessionMeta.database);
       } catch (e) {
-        setConnectError(String(e));
-        onBaseTitle(connection.name);
+        if (!disposedRef.current) {
+          setConnectError(String(e));
+          onBaseTitle(connection.name);
+        }
       } finally {
-        setConnecting(false);
+        if (!disposedRef.current) {
+          setConnecting(false);
+        }
       }
     },
     [catalogLoad, connecting, onBaseTitle],
@@ -736,9 +747,11 @@ export function DbSessionView({
     return undefined;
   }, [pendingConnection, connect]);
 
-  // 卸载断开
+  // 卸载断开（StrictMode 模拟重新挂载：setup 复位 disposed，实际卸载保持 true）
   useEffect(() => {
+    disposedRef.current = false;
     return () => {
+      disposedRef.current = true;
       const sid = sessionIdRef.current;
       if (sid) {
         void dbDisconnect(sid).catch(() => undefined);
@@ -1253,11 +1266,11 @@ export function DbSessionView({
           {nodeIcon(branch.node.kind)}
           <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
           {isCurrentDb ? (
-            <span className="shrink-0 rounded bg-primary/15 px-1 py-px text-[9px] font-semibold text-primary">
+            <span className="shrink-0 rounded bg-primary/15 px-1 py-px text-ui-3xs font-semibold text-primary">
               {t('db.currentBadge')}
             </span>
           ) : branch.node.detail ? (
-            <span className="shrink-0 font-mono text-[9px] text-foreground-subtlest">
+            <span className="shrink-0 font-mono text-ui-3xs text-foreground-subtlest">
               {branch.node.detail}
             </span>
           ) : null}
@@ -1346,7 +1359,7 @@ export function DbSessionView({
         </span>
         {/* OceanBase：引擎 + 租户模式标识（meta.mode 驱动）；server_version 原样直显 */}
         {meta.engine === 'oceanbase' ? (
-          <span className="hidden shrink-0 rounded bg-surface px-1.5 py-px font-mono text-[9px] text-foreground-subtle lg:inline">
+          <span className="hidden shrink-0 rounded bg-surface px-1.5 py-px font-mono text-ui-3xs text-foreground-subtle lg:inline">
             {t('dbHosts.engineOceanbase')} ·{' '}
             {t(meta.mode === 'oracle' ? 'dbHosts.obModeOracle' : 'dbHosts.obModeMysql')}
           </span>
@@ -1355,11 +1368,11 @@ export function DbSessionView({
           {meta.serverVersion}
         </span>
         {meta.readonly ? (
-          <span className="rounded bg-surface px-1.5 py-px font-mono text-[9px] text-foreground-subtle uppercase">
+          <span className="rounded bg-surface px-1.5 py-px font-mono text-ui-3xs text-foreground-subtle uppercase">
             {t('dbHosts.readonlyBadge')}
           </span>
         ) : (
-          <span className="rounded bg-amber-500/15 px-1.5 py-px font-mono text-[9px] text-amber-500 uppercase">
+          <span className="rounded bg-warning/15 px-1.5 py-px font-mono text-ui-3xs text-warning uppercase">
             {t('db.writable')}
           </span>
         )}
@@ -1794,7 +1807,7 @@ export function DbSessionView({
           {/* 当前库指示条：与会话的当前数据库（下拉所选）实时联动，切库即更新 */}
           <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border/40 px-2.5 select-none">
             <Database className="size-3 shrink-0 text-primary" />
-            <span className="shrink-0 text-[10px] text-foreground-subtlest uppercase tracking-wide">
+            <span className="shrink-0 text-ui-xs text-foreground-subtlest uppercase tracking-wide">
               {t('db.currentDatabase')}
             </span>
             <span className="min-w-0 flex-1 truncate text-right font-mono text-ui-xs font-semibold text-primary">
@@ -1827,7 +1840,7 @@ export function DbSessionView({
           <div className="scrollbar-slim min-h-0 flex-1 overflow-y-auto p-1.5 select-none">
             {renderTree(roots, 0)}
           </div>
-          <div className="border-t border-border/40 px-2 py-1 font-mono text-[10px] text-foreground-subtlest select-none">
+          <div className="border-t border-border/40 px-2 py-1 font-mono text-ui-xs text-foreground-subtlest select-none">
             {t('db.treeHint')}
           </div>
         </aside>
@@ -2020,15 +2033,15 @@ export function DbSessionView({
                       )}
                       <span>#{result.index + 1}</span>
                       {result.columns.length > 0 ? (
-                        <span className="rounded bg-surface/80 px-1 py-0.2 font-mono text-[9px] text-foreground-subtle border border-border/30">
+                        <span className="rounded bg-surface/80 px-1 py-0.2 font-mono text-ui-3xs text-foreground-subtle border border-border/30">
                           {result.rows.length}
                         </span>
                       ) : result.affected !== null ? (
-                        <span className="rounded bg-surface/80 px-1 py-0.2 font-mono text-[9px] text-terminal-cyan border border-border/30">
+                        <span className="rounded bg-surface/80 px-1 py-0.2 font-mono text-ui-3xs text-terminal-cyan border border-border/30">
                           {result.affected}
                         </span>
                       ) : null}
-                      <span className="font-mono text-[9px] text-foreground-subtlest">
+                      <span className="font-mono text-ui-3xs text-foreground-subtlest">
                         {result.elapsedMs}ms
                       </span>
                     </button>
@@ -2121,7 +2134,10 @@ export function DbSessionView({
                       statusFooter={
                         <span className="flex items-center gap-2">
                           <span>
-                            {currentResult.rows.length} 行 · {currentResult.columns.length} 列 ·{' '}
+                            {t('files.tableStats', '{{rows}} 行 · {{cols}} 列', {
+                              rows: currentResult.rows.length,
+                              cols: currentResult.columns.length,
+                            })}{' · '}
                             {currentResult.elapsedMs} ms
                             {currentResult.truncated ? ` · ${t('db.truncated')}` : ''}
                           </span>

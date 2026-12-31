@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import * as monaco from 'monaco-editor';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
@@ -18,6 +19,7 @@ import { setupMonacoEnvironment } from '@/editor/monacoEnvironment';
 import { initMonacoTheme } from '@/editor/monacoTheme';
 import { ensureExtendedLanguages } from '@/editor/languages';
 import { ensureBashCompletion, registerBashHostModel } from '@/editor/bashLanguage';
+import { monacoFontSize } from '@/lib/uiFont';
 
 export interface SftpDiffFileTarget {
   name: string;
@@ -36,7 +38,7 @@ const DIFF_EDITOR_OPTIONS: monaco.editor.IDiffEditorConstructionOptions = {
   renderSideBySide: true,
   automaticLayout: true,
   fontFamily: 'var(--font-mono)',
-  fontSize: 13,
+  fontSize: monacoFontSize(1),
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   wordWrap: 'off',
@@ -66,6 +68,8 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
 
   // 2. 双栏并排 / 单栏内联展示切换
   const [sideBySide, setSideBySide] = useState(true);
+  const sideBySideRef = useRef(sideBySide);
+  sideBySideRef.current = sideBySide;
 
   // 3. 内容加载状态
   const [loading, setLoading] = useState(true);
@@ -82,40 +86,71 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
     original: monaco.editor.ITextModel;
     modified: monaco.editor.ITextModel;
   } | null>(null);
+  /** 取数请求序号：props 变化 / 卸载时丢弃过期响应 */
+  const fetchSeqRef = useRef(0);
 
-  // 加载两侧文件内容
+  const originalPath = initialOriginal.path;
+  const originalName = initialOriginal.name;
+  const modifiedPath = initialModified.path;
+  const modifiedName = initialModified.name;
+
+  // 加载两侧文件内容（仅随 props 文件路径变化，交换左右不重新拉取）
   const fetchContents = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const [resOrig, resMod] = await Promise.all([
-        loadRemoteContent(hostId, origTarget.path),
-        loadRemoteContent(hostId, modTarget.path),
+        loadRemoteContent(hostId, originalPath),
+        loadRemoteContent(hostId, modifiedPath),
       ]);
-      if (!resOrig) throw new Error(`${origTarget.name}: ${t('files.previewUnavailable')}`);
-      if (!resMod) throw new Error(`${modTarget.name}: ${t('files.previewUnavailable')}`);
+      if (seq !== fetchSeqRef.current) return;
+      if (!resOrig) throw new Error(`${originalName}: ${t('files.previewUnavailable')}`);
+      if (!resMod) throw new Error(`${modifiedName}: ${t('files.previewUnavailable')}`);
       setOrigContent(resOrig.content);
       setModContent(resMod.content);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) setLoading(false);
     }
-  }, [hostId, origTarget, modTarget, t]);
+  }, [hostId, originalPath, originalName, modifiedPath, modifiedName, t]);
 
   useEffect(() => {
     void fetchContents();
+    return () => {
+      fetchSeqRef.current += 1;
+    };
   }, [fetchContents]);
 
-  // 交换左右两栏文件
+  // props 指向新文件对时重置左右标签（交换后的状态不因父层重渲染被重置）
+  useEffect(() => {
+    setOrigTarget({ name: originalName, path: originalPath });
+    setModTarget({ name: modifiedName, path: modifiedPath });
+  }, [originalName, originalPath, modifiedName, modifiedPath]);
+
+  // 交换左右两栏文件（交换已有内容，不重新拉取远端；加载中忽略避免标签与内容错位）
   const handleSwap = useCallback(() => {
+    if (loading || origContent === null || modContent === null) return;
     const prevOrig = origTarget;
     const prevMod = modTarget;
     setOrigTarget(prevMod);
     setModTarget(prevOrig);
     setOrigContent(modContent);
     setModContent(origContent);
-  }, [origTarget, modTarget, origContent, modContent]);
+  }, [loading, origTarget, modTarget, origContent, modContent]);
+
+  // Escape 关闭（与 Modal 约定一致）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   // 实例化 Monaco Diff Editor
   useEffect(() => {
@@ -130,7 +165,7 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
 
     const diffEditor = monaco.editor.createDiffEditor(container, {
       ...DIFF_EDITOR_OPTIONS,
-      renderSideBySide: sideBySide,
+      renderSideBySide: sideBySideRef.current,
     });
     diffEditorRef.current = diffEditor;
 
@@ -160,10 +195,17 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
       let added = 0;
       let removed = 0;
       for (const change of changes) {
-        if (change.modifiedEndLineNumber >= change.modifiedStartLineNumber) {
+        // 空区间（如纯删除行的 modified 侧）Monaco 以 endLineNumber=0 表示，须排除
+        if (
+          change.modifiedEndLineNumber !== 0 &&
+          change.modifiedEndLineNumber >= change.modifiedStartLineNumber
+        ) {
           added += change.modifiedEndLineNumber - change.modifiedStartLineNumber + 1;
         }
-        if (change.originalEndLineNumber >= change.originalStartLineNumber) {
+        if (
+          change.originalEndLineNumber !== 0 &&
+          change.originalEndLineNumber >= change.originalStartLineNumber
+        ) {
           removed += change.originalEndLineNumber - change.originalStartLineNumber + 1;
         }
       }
@@ -178,18 +220,25 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
       modifiedModel.dispose();
       modelsRef.current = null;
     };
-  }, [origContent, modContent, origTarget.name, modTarget.name, sideBySide]);
+  }, [
+    origContent,
+    modContent,
+    origTarget.name,
+    origTarget.path,
+    modTarget.name,
+    modTarget.path,
+    hostId,
+  ]);
 
-  // 切换双栏/单栏内联
+  // 切换双栏/单栏内联（updateOptions 即可，不重建编辑器）
   const toggleSideBySide = useCallback(() => {
-    setSideBySide((prev) => {
-      const next = !prev;
-      diffEditorRef.current?.updateOptions({ renderSideBySide: next });
-      return next;
-    });
+    const next = !sideBySideRef.current;
+    sideBySideRef.current = next;
+    setSideBySide(next);
+    diffEditorRef.current?.updateOptions({ renderSideBySide: next });
   }, []);
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -208,8 +257,8 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
             <FileDiff className="size-4 shrink-0 text-terminal-blue" />
             {/* Original 文件 */}
             <div className="flex min-w-0 items-center gap-1">
-              <span className="shrink-0 rounded bg-terminal-red/10 px-1.5 py-0.5 text-[10px] font-semibold text-terminal-red">
-                原版
+              <span className="shrink-0 rounded bg-terminal-red/10 px-1.5 py-0.5 text-ui-xs font-semibold text-terminal-red">
+                {t('files.diffOriginal', '原版')}
               </span>
               <div className="min-w-0">
                 <ControlHintTooltip title={origTarget.path} side="top" block>
@@ -233,8 +282,8 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
 
             {/* Modified 文件 */}
             <div className="flex min-w-0 items-center gap-1">
-              <span className="shrink-0 rounded bg-terminal-green/10 px-1.5 py-0.5 text-[10px] font-semibold text-terminal-green">
-                对比
+              <span className="shrink-0 rounded bg-terminal-green/10 px-1.5 py-0.5 text-ui-xs font-semibold text-terminal-green">
+                {t('files.diffModified', '对比')}
               </span>
               <div className="min-w-0">
                 <ControlHintTooltip title={modTarget.path} side="top" block>
@@ -248,7 +297,7 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
             {/* 差异统计徽章 */}
             {diffStats ? (
               diffStats.identical ? (
-                <span className="shrink-0 rounded-full bg-surface px-2 py-0.5 text-[11px] text-foreground-subtle select-none">
+                <span className="shrink-0 rounded-full bg-surface px-2 py-0.5 text-ui-2xs text-foreground-subtle select-none">
                   {t('files.diffNoChanges')}
                 </span>
               ) : (
@@ -298,7 +347,7 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
             <div className="absolute inset-0 flex items-center justify-center bg-popover/80 backdrop-blur-xs">
               <div className="flex items-center gap-2 text-ui-sm text-foreground-subtle">
                 <Spinner className="size-4" />
-                <span>加载文件对比数据中...</span>
+                <span>{t('files.diffLoading', '加载文件对比数据中...')}</span>
               </div>
             </div>
           ) : null}
@@ -308,12 +357,13 @@ export const SftpFileDiffModal = memo(function SftpFileDiffModal({
               <AlertCircle className="size-6 text-warning" />
               <p className="max-w-md text-ui-sm text-foreground-subtle break-all">{loadError}</p>
               <Button type="button" size="sm" variant="outline" onClick={() => void fetchContents()}>
-                重试加载
+                {t('files.diffRetryLoad', '重试加载')}
               </Button>
             </div>
           ) : null}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 });

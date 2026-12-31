@@ -51,7 +51,7 @@ export function EmptyState({
         <Icon className="size-7 text-foreground-subtle" strokeWidth={1.5} />
       </div>
 
-      <h3 className="mt-4 text-base font-medium tracking-tight text-foreground">
+      <h3 className="mt-4 text-ui-lg font-medium tracking-tight text-foreground">
         {title}
       </h3>
       <p className="mt-1.5 max-w-sm text-ui-xs text-foreground-subtle leading-relaxed">
@@ -71,7 +71,7 @@ export function EmptyState({
               {PrimaryIcon && <PrimaryIcon className="size-4 shrink-0" />}
               <span>{primaryAction.label}</span>
               {primaryAction.shortcut && (
-                <kbd className="ml-0.5 rounded bg-primary-foreground/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary-foreground select-none">
+                <kbd className="ml-0.5 rounded bg-primary-foreground/20 px-1.5 py-0.5 font-mono text-ui-xs font-medium text-primary-foreground select-none">
                   {primaryAction.shortcut}
                 </kbd>
               )}

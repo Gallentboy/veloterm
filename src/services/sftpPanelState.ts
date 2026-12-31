@@ -191,6 +191,18 @@ export function readStoredSftpPanelState(): SftpPanelState {
 
     const sessions: Record<number, SftpSessionDescriptor> = {};
     const validSessionIds: number[] = [];
+    // 预留全部合法数值主键：非法/字符串 id 重新生成时不得占用清单后段已存在的数字 id
+    const reservedIds = new Set<number>();
+    for (const rawId of parsed.sessionIds) {
+      if (
+        typeof rawId === 'number' &&
+        Number.isSafeInteger(rawId) &&
+        rawId >= 0 &&
+        rawId <= JS_MAX_SAFE_INTEGER
+      ) {
+        reservedIds.add(rawId);
+      }
+    }
 
     for (const rawId of parsed.sessionIds) {
       const item =
@@ -208,7 +220,8 @@ export function readStoredSftpPanelState(): SftpPanelState {
       ) {
         numericId = rawId;
       } else {
-        numericId = generateSessionId(validSessionIds);
+        numericId = generateSessionId([...reservedIds]);
+        reservedIds.add(numericId);
       }
 
       validSessionIds.push(numericId);

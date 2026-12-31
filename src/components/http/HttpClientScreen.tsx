@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
@@ -109,21 +109,23 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
       ...hosts.map((h) => ({
         value: `ssh:${h.id}`,
         label: `${t('httpClient.viaSsh')}: ${h.name}`,
-        subLabel: `${h.username}@${h.host}`,
+        description: `${h.username}@${h.host}`,
       })),
     ],
     [hosts, t],
   );
 
+  const envsRef = useRef(envs);
+  envsRef.current = envs;
   const updateEnvs = useCallback((updater: (prev: EnvVarKV[]) => EnvVarKV[]) => {
-    setEnvs((prev) => {
-      const next = updater(prev);
-      setDbKv(
-        ENV_STORAGE_KEY,
-        JSON.stringify(next.map(({ key, value }) => ({ key, value }))),
-      );
-      return next;
-    });
+    const next = updater(envsRef.current);
+    envsRef.current = next;
+    setEnvs(next);
+    // 持久化副作用放在状态更新器之外（StrictMode 双调用更新器时不重复写库）
+    setDbKv(
+      ENV_STORAGE_KEY,
+      JSON.stringify(next.map(({ key, value }) => ({ key, value }))),
+    );
   }, []);
 
   const handleSend = useCallback(async () => {
@@ -259,8 +261,11 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
             <div className="flex items-center gap-1">
               {(
                 [
-                  { id: 'headers', label: `Headers (${headers.length})` },
-                  { id: 'body', label: 'Body' },
+                  {
+                    id: 'headers',
+                    label: t('httpClient.reqHeadersTab', '请求头 ({{count}})', { count: headers.length }),
+                  },
+                  { id: 'body', label: t('httpClient.reqBodyTab', '请求体') },
                   { id: 'env', label: `${t('httpClient.envVars')} (${envs.length})` },
                 ] as const
               ).map((tab) => (
@@ -309,7 +314,7 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
                           prev.map((row) => (row.id === h.id ? { ...row, key: e.target.value } : row)),
                         )
                       }
-                      placeholder="Header"
+                      placeholder={t('httpClient.headerPlaceholder', '请求头')}
                       className="h-7 w-40 rounded border border-border/70 bg-background px-2 font-mono text-ui-xs outline-none focus:border-accent"
                     />
                     <input
@@ -322,7 +327,7 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
                           ),
                         )
                       }
-                      placeholder="Value"
+                      placeholder={t('httpClient.valuePlaceholder', '值')}
                       className="h-7 min-w-0 flex-1 rounded border border-border/70 bg-background px-2 font-mono text-ui-xs outline-none focus:border-accent"
                     />
                     <Button
@@ -371,7 +376,7 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
                           ),
                         )
                       }
-                      placeholder="Key"
+                      placeholder={t('httpClient.keyPlaceholder', '键')}
                       className="h-7 w-40 rounded border border-border/70 bg-background px-2 font-mono text-ui-xs outline-none focus:border-accent"
                     />
                     <input
@@ -384,7 +389,7 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
                           ),
                         )
                       }
-                      placeholder="Value"
+                      placeholder={t('httpClient.valuePlaceholder', '值')}
                       className="h-7 min-w-0 flex-1 rounded border border-border/70 bg-background px-2 font-mono text-ui-xs outline-none focus:border-accent"
                     />
                     <Button
@@ -432,8 +437,10 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
                   )}
                 >
                   {tab === 'body'
-                    ? 'Response Body'
-                    : `Headers (${response?.headers.length ?? 0})`}
+                    ? t('httpClient.resBodyTab', '响应体')
+                    : t('httpClient.resHeadersTab', '响应头 ({{count}})', {
+                        count: response?.headers.length ?? 0,
+                      })}
                 </button>
               ))}
             </div>
@@ -453,7 +460,7 @@ export const HttpClientScreen = memo(function HttpClientScreen() {
                   {response.status} {response.statusText}
                 </span>
                 <span className="text-foreground-subtle">{response.durationMs} ms</span>
-                <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] uppercase text-foreground-subtlest">
+                <span className="rounded bg-surface px-1.5 py-0.5 text-ui-xs uppercase text-foreground-subtlest">
                   {response.via}
                 </span>
                 <Button

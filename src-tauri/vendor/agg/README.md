@@ -1,6 +1,6 @@
 # agg - asciinema gif generator
 
-> ## veloterm 集成说明（本地裁剪，零代码补丁）
+> ## veloterm 集成说明（本地裁剪 + 3 处本地代码补丁）
 >
 > 上游版本：**v1.9.0**（tag，commit 26ca84c）。本工程以 **path 依赖引 lib 目标**
 > （`src/lib.rs` 的 `pub fn run(input, output, Config)`），不走 CLI：终端录制的
@@ -16,7 +16,7 @@
 >   NotoColorEmoji / NotoSansCJKjp 等仅供上游 `#[cfg(test)]` 与 demo 使用
 >   ——测试目标不随本工程编译（vendor 被 workspace exclude），一并裁去。
 >
-> **本地代码补丁（2 处，升级 = 换树 + 重放）**：
+> **本地代码补丁（3 处，升级 = 换树 + 重放）**：
 >
 > 1. `src/lib.rs`：gifski `Settings { fast: true }` → `false`。上游 CLI 为速度
 >    写死 fast（libimagequant 量化 speed 强制 10 = 最低质量档，非首帧全部
@@ -27,6 +27,13 @@
 >    Option<Box<dyn Fn(u64, u64) + Send>>`（每帧渲染完成回调 (已完成帧数,
 >    总帧数)，CLI 恒为 None）。嵌入方接 Tauri Channel 做 UI 进度条；
 >    main.rs 的穷举构造同步补 `progress: None`。
+> 3. `src/lib.rs` + `src/main.rs`：`Config` 新增 `cancel:
+>    Option<Arc<AtomicBool>>`（渲染取消标志，CLI 恒为 None）。`run()` 的
+>    帧循环在渲染每帧前检查该标志，置位即 break 跳出循环、drop collector
+>    并 join writer 线程（writer 因帧不足可能返回错误如 NoFrames，取消路径
+>    忽略之）；被取消时返回 `Err(anyhow!("cancelled"))`，调用方据此与普通
+>    渲染失败区分。main.rs 的穷举构造同步补 `cancel: None`。供 Veloterm
+>    录制导出 MP4 的阶段一（agg 渲染临时 GIF）即时取消长渲染使用。
 >
 > **许可证注意：上游 GPL-3.0-or-later，且其 GIF 编码内核 gifski 为
 > AGPL-3.0-or-later（libimagequant 同族）——静态链入 app 后整个组合按

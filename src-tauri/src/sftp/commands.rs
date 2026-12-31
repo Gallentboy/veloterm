@@ -4,7 +4,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 use tokio::io::AsyncSeekExt;
 
-use super::file_ops::{commit_temp_file, dedup_sftp_status_text, is_sftp_connection_error, remote_dir_of, sftp_error_message, sibling_temp_path};
+use super::file_ops::{commit_temp_file, dedup_sftp_status_text, is_sftp_connection_error, remote_dir_of, sftp_error_message, sibling_resume_temp_path};
 use super::manager::{
     close_sftp, connect_sftp_with_state, evict_sftp_session, get_or_connect_sftp, get_sftp_ssh_handle,
     register_temp_dir, resolve_host_chain, sftp_exec_capture, sftp_exec_capture_status,
@@ -93,10 +93,8 @@ pub async fn sftp_connect(
     state: State<'_, SftpState>,
 ) -> Result<(), String> {
     let chain = resolve_host_chain(host_id)?;
-    let (client, ssh) = connect_sftp_with_state(&state, &session_id, chain).await?;
-    let mut clients = state.clients.lock().await;
-    clients.insert(session_id.clone(), client);
-    state.ssh_handles.lock().await.insert(session_id, ssh);
+    // connect_sftp_with_state 内部已把 client/ssh 登记进 state（含断线清理任务）
+    let _ = connect_sftp_with_state(&state, &session_id, chain).await?;
     Ok(())
 }
 
@@ -195,6 +193,12 @@ pub async fn sftp_list_dir(
     Ok(items)
 }
 
+/// 旁路 exec 错误是否为瞬时故障（超时等）：瞬时失败不应永久把会话标记为
+/// exec_disabled（否则一次抖动的超时就会让本会话残余功能全降级）。
+fn is_transient_exec_failure(err: &str) -> bool {
+    err.contains("超时") || err.to_ascii_lowercase().contains("timeout")
+}
+
 /// 把列表里仍是数字的 owner/group 经 getent 解析为名称并回填。
 /// 解析结果落 id_name_cache（会话维度），同会话后续列目录零 exec；
 /// 回填不依赖本次是否发起 getent——缓存命中的 id 换目录后仍回填名称
@@ -247,13 +251,27 @@ async fn resolve_owner_group_names(
             if ids.is_empty() {
                 continue;
             }
-            match sftp_exec_capture(&ssh, &lookup(is_group, ids), 10).await {
-                Ok(out) => outputs.push((is_group, out)),
-                Err(e) => {
+            // 用带退出码变体区分「getent 不存在（127）→ 永久降级」与
+            // 「一次性超时/读取失败 → 不永久禁用，下次列目录可重试」
+            match sftp_exec_capture_status(&ssh, &lookup(is_group, ids), 10).await {
+                Ok((_, Some(127))) => {
                     log::warn!(
-                        "[SFTP] getent 旁路解析失败，本会话降级为数字 uid/gid: {e}"
+                        "[SFTP] getent 不存在（exit 127），本会话降级为数字 uid/gid"
                     );
                     state.exec_disabled.lock().await.insert(sid.clone());
+                }
+                Ok((out, _code)) => outputs.push((is_group, out)),
+                Err(e) => {
+                    if is_transient_exec_failure(&e) {
+                        log::warn!(
+                            "[SFTP] getent 旁路解析瞬时失败（保留会话，下次重试）: {e}"
+                        );
+                    } else {
+                        log::warn!(
+                            "[SFTP] getent 旁路解析失败，本会话降级为数字 uid/gid: {e}"
+                        );
+                        state.exec_disabled.lock().await.insert(sid.clone());
+                    }
                 }
             }
         }
@@ -301,7 +319,7 @@ pub async fn sftp_dir_size(
         .await
         .ok_or_else(|| "SSH 会话不可用".to_string())?;
 
-    let quoted = format!("'{}'", path.replace('\'', "'\\\"'"));
+    let quoted = shell_single_quote(&path);
     // du 大目录可能长跑：限时 120s；-b 失败（非法选项退出非零且无输出）再试 -sk
     if let Ok(out) = sftp_exec_capture(&ssh, &format!("du -sb -- {quoted}"), 120).await
         && let Some(bytes) = out.split_whitespace().next().and_then(|t| t.parse::<u64>().ok())
@@ -521,9 +539,9 @@ pub async fn sftp_upload_file(
         }
     };
 
-    // 写同目录临时文件，成功后 rename 原子覆盖（与 copy/在线编辑一致）；
+    // 写同目录确定性临时文件，成功后 rename 原子覆盖（与 copy/在线编辑一致）；
     // 失败/取消时保留临时文件作为断点，重试携带 resume_offset 续传
-    let temp_path = sibling_temp_path(&remote_path);
+    let temp_path = sibling_resume_temp_path(&remote_path);
     // 登记断点所在目录：重连时据此扫描清理超龄孤儿断点（>1 天）
     if let Some(dir) = remote_dir_of(&remote_path) {
         register_temp_dir(&state, &session_id, dir).await;
@@ -730,8 +748,8 @@ pub async fn sftp_copy_file(
     let total_size = meta.len();
     let source_perms = meta.permissions;
 
-    // 目标侧写同目录临时文件；断点续传取「上报值与现存临时长度」的较小值
-    let temp_path = sibling_temp_path(&target_path);
+    // 目标侧写同目录确定性临时文件；断点续传取「上报值与现存临时长度」的较小值
+    let temp_path = sibling_resume_temp_path(&target_path);
     // 登记断点所在目录：重连时据此扫描清理超龄孤儿断点（>1 天）
     if let Some(dir) = remote_dir_of(&target_path) {
         register_temp_dir(&state, &target_session_id, dir).await;
@@ -1028,11 +1046,27 @@ fn fast_remove_timeout_secs(node_count: Option<u64>) -> u64 {
         .unwrap_or(600)
 }
 
-/// 删除目标护栏：拒绝服务器根（rm -rf 的口令式灾难必须代码层拦死，
-/// 前端已拦一道，这里是后端双保险）
+/// 删除目标护栏：拒绝服务器根与归一化后落到根的路径（`/`、`/.`、`/..`、
+/// `/tmp/..` 等）。按 `..` 归一化路径分量；`..` 越过顶层视为根，一律拦截
+/// （rm -rf 的口令式灾难必须代码层拦死，前端已拦一道，这里是后端双保险）
 fn ensure_safe_remove_target(path: &str) -> Result<(), String> {
-    let p = path.trim().trim_end_matches('/');
-    if p.is_empty() || p == "/" {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("拒绝删除服务器根目录".to_string());
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err("拒绝删除服务器根目录".to_string());
+                }
+            }
+            normal => parts.push(normal),
+        }
+    }
+    if parts.is_empty() {
         return Err("拒绝删除服务器根目录".to_string());
     }
     Ok(())
@@ -1413,8 +1447,10 @@ async fn run_props_command(
     let (output, code) = match sftp_exec_capture_status(&ssh, command, timeout_secs).await {
         Ok(v) => v,
         Err(e) => {
-            // 通道层失败（黑洞型拒绝/超时）：标记降级，本会话后续不再尝试
-            state.exec_disabled.lock().await.insert(session_id.to_string());
+            // 通道层确定性失败（黑洞型拒绝等）：标记降级；瞬时超时保留会话
+            if !is_transient_exec_failure(&e) {
+                state.exec_disabled.lock().await.insert(session_id.to_string());
+            }
             return Err(format!("EXEC_CHANNEL:{e}"));
         }
     };
@@ -1527,14 +1563,18 @@ pub async fn sftp_list_users_groups(
     let users_out = match sftp_exec_capture(&ssh, "getent passwd", 10).await {
         Ok(out) => out,
         Err(e) => {
-            state.exec_disabled.lock().await.insert(session_id.clone());
+            if !is_transient_exec_failure(&e) {
+                state.exec_disabled.lock().await.insert(session_id.clone());
+            }
             return Err(format!("EXEC_CHANNEL:{e}"));
         }
     };
     let groups_out = match sftp_exec_capture(&ssh, "getent group", 10).await {
         Ok(out) => out,
         Err(e) => {
-            state.exec_disabled.lock().await.insert(session_id.clone());
+            if !is_transient_exec_failure(&e) {
+                state.exec_disabled.lock().await.insert(session_id.clone());
+            }
             return Err(format!("EXEC_CHANNEL:{e}"));
         }
     };
@@ -1761,6 +1801,14 @@ mod tree_tests {
         assert!(ensure_safe_remove_target("/a").is_ok());
         assert!(ensure_safe_remove_target("/a/").is_ok());
         assert!(ensure_safe_remove_target("relative/x").is_ok());
+        // 归一化后落到根的绕过形态一律拦截
+        assert!(ensure_safe_remove_target("/.").is_err());
+        assert!(ensure_safe_remove_target("/..").is_err());
+        assert!(ensure_safe_remove_target("/tmp/..").is_err());
+        assert!(ensure_safe_remove_target("/tmp/../..").is_err());
+        assert!(ensure_safe_remove_target("..").is_err());
+        assert!(ensure_safe_remove_target("a/../..").is_err());
+        assert!(ensure_safe_remove_target("a/../b").is_ok());
     }
 
     // ── 树核心（内存假实现）──

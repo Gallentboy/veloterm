@@ -12,6 +12,24 @@ pub struct Coordinate {
 }
 
 impl Coordinate {
+    /// 校验坐标分量是否可安全用于本地路径与 URL 拼接：
+    /// 仅允许 `[A-Za-z0-9._+-]`，且不能为空 / `.` / `..`（防路径穿越与 URL 注入）。
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.group.is_empty() {
+            anyhow::bail!("invalid group `{}`: must not be empty", self.group);
+        }
+        for part in self.group.split('.') {
+            validate_coordinate_component("groupId", part)?;
+        }
+        validate_coordinate_component("artifactId", &self.artifact)?;
+        validate_coordinate_component("version", &self.version)?;
+        validate_coordinate_component("packaging", &self.packaging)?;
+        if let Some(cls) = self.classifier.as_deref() {
+            validate_coordinate_component("classifier", cls)?;
+        }
+        Ok(())
+    }
+
     /// `g:a:v[:packaging[:classifier]]` 形式解析（-g 参数格式，与 dependency:get 一致）
     pub fn parse_gav(s: &str) -> anyhow::Result<Self> {
         let parts: Vec<&str> = s.split(':').collect();
@@ -26,13 +44,27 @@ impl Coordinate {
         if g.is_empty() || a.is_empty() || v.is_empty() {
             anyhow::bail!("invalid GAV `{s}`: groupId/artifactId/version must not be empty");
         }
-        Ok(Self {
+        let coord = Self {
             group: g.to_string(),
             artifact: a.to_string(),
             version: v.to_string(),
             packaging: packaging.to_string(),
             classifier: classifier,
-        })
+        };
+        if crate::maven::version::is_range_or_meta(&coord.version) {
+            // 根/清单位置的版本表达式随后由 resolve_version 解析为具体版本；
+            // 先以占位版本校验其余分量（表达式自身不进入路径/URL）
+            let mut probe = coord.clone();
+            probe.version = "0".to_string();
+            probe
+                .validate()
+                .map_err(|e| anyhow::anyhow!("{e} (in GAV `{s}`)"))?;
+        } else {
+            coord
+                .validate()
+                .map_err(|e| anyhow::anyhow!("{e} (in GAV `{s}`)"))?;
+        }
+        Ok(coord)
     }
 
     /// g:a:v 显示形式（日志/错误信息用）
@@ -49,6 +81,25 @@ impl Coordinate {
             classifier: self.classifier.clone().unwrap_or_default(),
         }
     }
+}
+
+/// 坐标分量安全字符集：Maven 坐标中可能出现 `.` `_` `-` `+`，其余一律拒绝
+#[inline]
+pub fn is_safe_coordinate_component(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+}
+
+fn validate_coordinate_component(role: &str, s: &str) -> anyhow::Result<()> {
+    if !is_safe_coordinate_component(s) {
+        anyhow::bail!(
+            "invalid {role} `{s}`: only [A-Za-z0-9._+-] allowed and must not be `.`/`..`/empty"
+        );
+    }
+    Ok(())
 }
 
 /// dependencyManagement / 调解共用的冲突粒度 key。

@@ -51,12 +51,21 @@ fn next_key_index(provider_id: usize, key_count: usize) -> usize {
     if key_count <= 1 {
         return 0;
     }
-    let mut guard = KEY_ROTATION.lock().unwrap();
+    let mut guard = KEY_ROTATION.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     let counter = map.entry(provider_id).or_insert(0);
     let current = *counter;
     *counter = (*counter + 1) % key_count;
     current
+}
+
+/// 将错误文案中出现的 API Key 替换为 `***`（Gemini 等供应商把 key 放 URL 查询串，
+/// reqwest 错误文本会带完整 URL，直接透出会泄漏密钥）
+pub(crate) fn redact_secret(msg: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        return msg.to_string();
+    }
+    msg.replace(secret, "***")
 }
 
 // ─────────────────────────── 数据库 ───────────────────────────
@@ -184,6 +193,7 @@ async fn stream_model<M>(
     preamble: Option<String>,
     key_index: usize,
     on_chunk: &Channel<AiChunk>,
+    secret: &str,
 ) -> Result<(), String>
 where
     M: rig::completion::CompletionModel + Clone,
@@ -211,7 +221,10 @@ where
     builder = builder.max_tokens(4096);
     let request = builder.build();
 
-    let mut stream = model.stream(request).await.map_err(|e| e.to_string())?;
+    let mut stream = model
+        .stream(request)
+        .await
+        .map_err(|e| redact_secret(&e.to_string(), secret))?;
     while let Some(part) = stream.next().await {
         match part {
             Ok(rig::streaming::StreamedAssistantContent::Text(text)) => {
@@ -224,13 +237,14 @@ where
             }
             Ok(_) => {}
             Err(e) => {
+                let msg = redact_secret(&e.to_string(), secret);
                 let _ = on_chunk.send(AiChunk {
                     delta: None,
                     key_index: None,
-                    error: Some(e.to_string()),
+                    error: Some(msg.clone()),
                     done: true,
                 });
-                return Err(e.to_string());
+                return Err(msg);
             }
         }
     }
@@ -251,9 +265,14 @@ async fn fetch_models_paginated(
     page_param: &str,
     extract_next: fn(&serde_json::Value) -> Option<String>,
     strip_prefix: Option<&str>,
+    secret: &str,
 ) -> Result<Vec<String>, String> {
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let mut header_map = HeaderMap::new();
     for (name, value) in headers {
         if let (Ok(n), Ok(v)) = (
@@ -275,16 +294,16 @@ async fn fetch_models_paginated(
         let response = request
             .send()
             .await
-            .map_err(|e| format!("请求模型列表失败: {e}"))?;
+            .map_err(|e| format!("请求模型列表失败: {}", redact_secret(&e.to_string(), secret)))?;
         let status = response.status();
         let text = response
             .text()
             .await
-            .map_err(|e| format!("读取模型列表失败: {e}"))?;
+            .map_err(|e| format!("读取模型列表失败: {}", redact_secret(&e.to_string(), secret)))?;
         if !status.is_success() {
             return Err(format!(
                 "模型列表接口返回 {status}: {}",
-                truncate_str(&text, 200)
+                redact_secret(&truncate_str(&text, 200), secret)
             ));
         }
         let value: serde_json::Value =
@@ -380,7 +399,7 @@ async fn run_provider(
             }
             let client = builder.build().map_err(|e| e.to_string())?;
             let model = client.completion_model(record.model.clone());
-            stream_model(model, history, preamble, key_index, on_chunk).await
+            stream_model(model, history, preamble, key_index, on_chunk, api_key).await
         }
         "anthropic" => {
             use rig::providers::anthropic;
@@ -390,7 +409,7 @@ async fn run_provider(
             }
             let client = builder.build().map_err(|e| e.to_string())?;
             let model = client.completion_model(record.model.clone());
-            stream_model(model, history, preamble, key_index, on_chunk).await
+            stream_model(model, history, preamble, key_index, on_chunk, api_key).await
         }
         "gemini" => {
             use rig::providers::gemini;
@@ -400,7 +419,7 @@ async fn run_provider(
             }
             let client = builder.build().map_err(|e| e.to_string())?;
             let model = client.completion_model(record.model.clone());
-            stream_model(model, history, preamble, key_index, on_chunk).await
+            stream_model(model, history, preamble, key_index, on_chunk, api_key).await
         }
         other => Err(format!("不支持的供应商类型: {other}")),
     }
@@ -441,10 +460,15 @@ pub async fn ai_chat(
     on_chunk: Channel<AiChunk>,
     state: State<'_, DbPool>,
 ) -> Result<(), String> {
-    let record = match provider_id {
-        Some(id) => get_provider(&state, id)?,
-        None => default_provider(&state)?.ok_or("尚未配置任何 AI 供应商")?,
-    };
+    let pool = state.inner().clone();
+    let record = tokio::task::spawn_blocking(move || -> Result<AiProviderRecord, String> {
+        match provider_id {
+            Some(id) => get_provider(&pool, id),
+            None => default_provider(&pool)?.ok_or_else(|| "尚未配置任何 AI 供应商".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| format!("读取 AI 供应商配置失败: {e}"))??;
 
     let (key_index, api_key) = pick_key(&record)?;
 
@@ -456,7 +480,9 @@ pub async fn ai_chat(
         done: false,
     });
 
-    run_provider(&record, &api_key, history, preamble, key_index, &on_chunk).await
+    run_provider(&record, &api_key, history, preamble, key_index, &on_chunk)
+        .await
+        .map_err(|e| redact_secret(&e, &api_key))
 }
 
 /// 列出供应商可用模型（OpenAI /v1/models、Anthropic /v1/models、Gemini models.list）
@@ -480,6 +506,7 @@ pub async fn ai_list_models(record: AiProviderRecord) -> Result<Vec<String>, Str
                 "after",
                 |v| v.get("last_id").and_then(|x| x.as_str()).map(String::from),
                 None,
+                &api_key,
             )
             .await
         }
@@ -494,17 +521,16 @@ pub async fn ai_list_models(record: AiProviderRecord) -> Result<Vec<String>, Str
                 "after",
                 |v| v.get("last_id").and_then(|x| x.as_str()).map(String::from),
                 None,
+                &api_key,
             )
             .await
         }
-        // Gemini：key 作 query 参数；nextPageToken 分页；name 带 "models/" 前缀需剥掉
+        // Gemini：key 走 x-goog-api-key 头（不走 URL 查询串，避免错误文本/日志泄漏密钥）；
+        // nextPageToken 分页；name 带 "models/" 前缀需剥掉
         "gemini" => {
             fetch_models_paginated(
-                &format!(
-                    "{}/v1beta/models?key={api_key}",
-                    base("https://generativelanguage.googleapis.com")
-                ),
-                vec![],
+                &format!("{}/v1beta/models", base("https://generativelanguage.googleapis.com")),
+                vec![("x-goog-api-key".to_string(), api_key.clone())],
                 "pageToken",
                 |v| {
                     v.get("nextPageToken")
@@ -512,6 +538,7 @@ pub async fn ai_list_models(record: AiProviderRecord) -> Result<Vec<String>, Str
                         .map(String::from)
                 },
                 Some("models/"),
+                &api_key,
             )
             .await
         }

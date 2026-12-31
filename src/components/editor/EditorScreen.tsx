@@ -240,7 +240,11 @@ export function EditorScreen() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="font-mono">
-            Ln {cursor.line}, Col {cursor.column}
+            {t('editor.cursorPosition', {
+              line: cursor.line,
+              column: cursor.column,
+              defaultValue: '第 {{line}} 行，第 {{column}} 列',
+            })}
           </span>
           <span className="text-foreground-subtlest" aria-hidden>
             ·

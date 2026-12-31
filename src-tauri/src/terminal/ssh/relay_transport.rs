@@ -2,6 +2,7 @@
 //! 通道，完成 VLR2 客户端握手（双 nonce 挑战响应），返回纯字节流供
 //! `russh::client::connect_stream` 使用。握手后的流与直连 TCP 无差别。
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -162,15 +163,21 @@ async fn quic_connect(
     let mut qconfig = quinn::ClientConfig::new(Arc::new(quic_crypto));
     qconfig.transport_config(Arc::new(transport));
 
-    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().map_err(|e| format!("本地 QUIC 端口绑定失败: {e}"))?)
-        .map_err(|e| format!("本地 QUIC endpoint 创建失败: {e}"))?;
-    endpoint.set_default_client_config(qconfig);
-
     let remote = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| format!("解析中继地址 {host}:{port} 失败: {e}"))?
         .next()
         .ok_or_else(|| format!("解析中继地址 {host}:{port} 失败：无结果"))?;
+    // 本地绑定地址族必须与目标一致：此前固定 0.0.0.0:0，中继为 IPv6 时无法连接
+    let bind_addr: SocketAddr = if remote.is_ipv6() {
+        SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+    } else {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+    };
+    let mut endpoint = quinn::Endpoint::client(bind_addr)
+        .map_err(|e| format!("本地 QUIC endpoint 创建失败: {e}"))?;
+    endpoint.set_default_client_config(qconfig);
+
     let conn = endpoint
         .connect(remote, "veloterm-relay")
         .map_err(|e| format!("QUIC 连接发起失败: {e}"))?
@@ -211,36 +218,31 @@ impl rustls::client::danger::ServerCertVerifier for PinVerify {
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        // 证书指纹已 pin；仍须用证书公钥校验握手签名，防止伪造 CertVerify
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &verification_algorithms())
     }
 
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &verification_algorithms())
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        // 与 NoVerify 同集：pin 模式只关心证书内容哈希，签名方案全开
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-        ]
+        verification_algorithms().supported_schemes()
     }
+}
+
+/// 与 quic_connect 使用同一 AWS-LC provider 的签名方案表
+fn verification_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
+    rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms
 }
 
 impl rustls::client::danger::ServerCertVerifier for NoVerify {
@@ -257,34 +259,24 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &verification_algorithms())
     }
 
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &rustls::pki_types::CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &verification_algorithms())
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::RSA_PKCS1_SHA384,
-            rustls::SignatureScheme::RSA_PKCS1_SHA512,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
-            rustls::SignatureScheme::ED25519,
-            rustls::SignatureScheme::RSA_PSS_SHA256,
-            rustls::SignatureScheme::RSA_PSS_SHA384,
-            rustls::SignatureScheme::RSA_PSS_SHA512,
-        ]
+        verification_algorithms().supported_schemes()
     }
 }
 
@@ -370,12 +362,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for WsIo<S> {
                     tokio_tungstenite::tungstenite::Message::Close(_) => {
                         self.eof = true;
                     }
-                    other => {
-                        return Poll::Ready(Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!("ws 中继收到非 binary 帧: {other:?}"),
-                        )));
-                    }
+                    // keepalive / 非负载帧忽略（服务端会发 Ping/Pong，协议只取
+                    // binary 载荷；Text 等按噪音跳过，不再视作致命错误）
+                    tokio_tungstenite::tungstenite::Message::Ping(_)
+                    | tokio_tungstenite::tungstenite::Message::Pong(_)
+                    | tokio_tungstenite::tungstenite::Message::Text(_)
+                    | tokio_tungstenite::tungstenite::Message::Frame(_) => {}
                 },
                 Poll::Ready(Some(Err(e))) => {
                     return Poll::Ready(Err(std::io::Error::new(

@@ -588,6 +588,9 @@ impl SshTerminalSession {
                             .map(|hop| hop.host_key_verification)
                             .unwrap_or(default_verification_mode);
 
+                        // Prompt 为历史取值（无交互确认 UI，db 已归为
+                        // auto_accept）：视同 AutoAccept 首次信任并记录，与
+                        // 无头建连的决策表保持一致（见 common.rs 枚举注释）
                         match verification_mode {
                             SshHostKeyVerificationMode::Ignore
                             | SshHostKeyVerificationMode::AutoAccept
@@ -675,6 +678,7 @@ impl SshTerminalSession {
 
             on_session_closed(id);
             crate::terminal::command_history::end_session(id as i64);
+            crate::terminal::passwd_input::PasswdInputLog::global().cleanup(id);
             // 断开事件：用户主动关闭 → user；其他（网络中断、服务端关闭）→ network
             let reason = if relay_closed_flag.load(Ordering::SeqCst) {
                 DisconnectReason::User

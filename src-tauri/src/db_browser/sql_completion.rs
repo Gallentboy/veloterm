@@ -212,12 +212,19 @@ fn tokenize(stmt: &str) -> Vec<Tok> {
             });
             continue;
         }
+        // 非 ASCII / 其它单字符：按整个 Unicode 标量成 token（长度取该字符
+        // 的 UTF-8 字节数）——不能按单字节推进，否则 start/end 落在多字节
+        // 字符中间，后续切片（text_is 等）会 panic。
+        let ch_len = stmt
+            .get(i..)
+            .and_then(|rest| rest.chars().next())
+            .map_or(1, char::len_utf8);
         out.push(Tok {
             start: i,
-            end: i + 1,
+            end: i + ch_len,
             ident: false,
         });
-        i += 1;
+        i += ch_len;
     }
     out
 }
@@ -320,21 +327,24 @@ fn push_ref(r: RefTable, referenced: &mut Vec<RefTable>) {
 }
 
 fn ref_from_object_name(name: &sqlparser::ast::ObjectName) -> RefTable {
-    // 一段 = 裸表名（schema 空，建议端用当前库兜底）；两段 = schema.table
+    // ObjectName 段序 = [catalog?, schema?, table]：末段是表名、倒二段是
+    // schema（三段名的 catalog 丢弃——补全目录只认 schema.table 两级）；
+    // 一段 = 裸表名（schema 空，建议端用当前库兜底）
     let idents = &name.0;
-    match (idents.first(), idents.get(1)) {
-        (Some(t), Some(s)) => RefTable {
-            schema: s.value.clone(),
-            table: t.value.clone(),
-        },
-        (Some(t), None) => RefTable {
-            schema: String::new(),
-            table: t.value.clone(),
-        },
-        _ => RefTable {
+    let Some(table) = idents.last() else {
+        return RefTable {
             schema: String::new(),
             table: String::new(),
-        },
+        };
+    };
+    RefTable {
+        schema: idents
+            .iter()
+            .rev()
+            .nth(1)
+            .map(|ident| ident.value.clone())
+            .unwrap_or_default(),
+        table: table.value.clone(),
     }
 }
 
@@ -535,7 +545,7 @@ fn token_scan_tables(stmt: &str) -> (HashMap<String, RefTable>, Vec<RefTable>) {
 impl Tok {
     #[inline(always)]
     fn text_is(&self, stmt: &str, expect: &str) -> bool {
-        &stmt[self.start..self.end] == expect
+        stmt.get(self.start..self.end) == Some(expect)
     }
 }
 
@@ -714,7 +724,11 @@ fn utf16_to_byte(s: &str, off: usize) -> usize {
 
 #[inline(always)]
 fn byte_to_utf16(s: &str, byte: usize) -> usize {
-    s[..byte].chars().map(char::len_utf16).sum()
+    s.get(..byte)
+        .unwrap_or(s)
+        .chars()
+        .map(char::len_utf16)
+        .sum()
 }
 
 async fn fetch_schemas(engine: &mut DbEngine) -> Result<Vec<String>, String> {
@@ -733,6 +747,9 @@ async fn fetch_tables(engine: &mut DbEngine, schema: &str) -> Result<Vec<TableEn
         })
         .await?;
     let mut out = Vec::new();
+    // 单连接单会话模型（Catalog API 走 engine 的 &mut 借用，同一连接不能并发
+    // 查询），各分组只能顺序拉取；分组数固定（表/视图/物化视图/外部表/
+    // 同义词 ≤5）且结果缓存在 session.completion_cache，一次补齐后纯内存。
     for g in &groups {
         // group 规范名在 key 的 `#` 后段（小写；name 是大写展示名）
         let group_str = g.key.split('#').nth(1).unwrap_or_default();
@@ -1162,6 +1179,47 @@ mod tests {
             c.referenced.first().map(|t| t.table.as_str()),
             Some("log_table")
         );
+    }
+
+    #[test]
+    fn ast_path_qualified_table_schema_then_table() {
+        // 语法完整走 AST 主路：sc.emp 必须解析为 schema=sc / table=emp
+        //（ObjectName 段序 [schema, table]，曾把两段顺序写反）
+        let c = ctx("SELECT * FROM sc.emp x WHERE 1 = 1");
+        let r = c.referenced.first().expect("两段限定表");
+        assert_eq!(r.schema, "sc");
+        assert_eq!(r.table, "emp");
+        assert_eq!(c.aliases.get("x").map(|t| t.schema.as_str()), Some("sc"));
+        assert_eq!(c.aliases.get("x").map(|t| t.table.as_str()), Some("emp"));
+
+        // 三段限定（catalog.schema.table）：取末两段
+        let c = ctx("SELECT * FROM db1.sc.emp WHERE 1 = 1");
+        let r = c.referenced.first().expect("三段限定表");
+        assert_eq!(r.schema, "sc");
+        assert_eq!(r.table, "emp");
+    }
+
+    #[test]
+    fn non_ascii_tokens_are_char_boundaries_no_panic() {
+        // 降级 token 扫描遇非 ASCII：按完整 Unicode 标量成 token，不按单字节
+        // 切（旧实现产生非字符边界区间，text_is 的切片直接 panic）
+        let stmt = "SELECT * FROM 表名 WHERE 列 = 1";
+        let toks = tokenize(stmt);
+        assert!(toks.len() > 3);
+        for tok in &toks {
+            assert!(stmt.is_char_boundary(tok.start));
+            assert!(stmt.is_char_boundary(tok.end));
+            let _ = tok.text_is(stmt, "(");
+        }
+        // 强制走降级路（尾部悬空运算符解析失败）也不得 panic
+        let _ = token_scan_tables("SELECT * FROM 表名 WHERE 列 =");
+        for sql in [
+            "SELECT * FROM 表名 WHERE 列 = 1",
+            "select * from 用户 别名 where 别名.字",
+        ] {
+            let c = ctx(sql);
+            let _ = (c.referenced.len(), c.aliases.len(), c.qualifier);
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RemoteFilePickerModal, type RemoteFilePickedResult } from '@/components/common/RemoteFilePickerModal';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
-import { MonacoDocumentCard } from '@/components/editor/MonacoDocumentCard';
+import { MonacoDocumentCard, disposeEditorModel } from '@/components/editor/MonacoDocumentCard';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Spinner } from '@/components/ui/spinner';
@@ -275,7 +275,7 @@ const ArchiveTreeRow = memo(function ArchiveTreeRow({
         className={cn(
           'group flex h-7 cursor-pointer items-center justify-between gap-1.5 rounded-md pr-1.5 text-ui-xs transition-colors select-none',
           isSelected
-            ? 'bg-accent/15 text-foreground'
+            ? 'bg-selected text-foreground'
             : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
           deleted && 'opacity-55',
         )}
@@ -304,19 +304,19 @@ const ArchiveTreeRow = memo(function ArchiveTreeRow({
           <span className={cn('truncate font-mono', deleted && 'line-through')}>{node.name}</span>
 
           {deleted ? (
-            <span className="shrink-0 rounded bg-terminal-red/15 px-1 text-[10px] font-semibold text-terminal-red">
+            <span className="shrink-0 rounded bg-terminal-red/15 px-1 text-ui-xs font-semibold text-terminal-red">
               D
             </span>
           ) : isNew ? (
-            <span className="shrink-0 rounded bg-terminal-green/15 px-1 text-[10px] font-semibold text-terminal-green">
+            <span className="shrink-0 rounded bg-terminal-green/15 px-1 text-ui-xs font-semibold text-terminal-green">
               +
             </span>
           ) : isReplaced ? (
-            <span className="shrink-0 rounded bg-warning/15 px-1 text-[10px] font-semibold text-warning">
+            <span className="shrink-0 rounded bg-warning/15 px-1 text-ui-xs font-semibold text-warning">
               R
             </span>
           ) : isEdited ? (
-            <span className="shrink-0 rounded bg-terminal-blue/15 px-1 text-[10px] font-semibold text-terminal-blue">
+            <span className="shrink-0 rounded bg-terminal-blue/15 px-1 text-ui-xs font-semibold text-terminal-blue">
               M
             </span>
           ) : null}
@@ -517,6 +517,8 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
   );
 
   const [openTabs, setOpenTabs] = useState<OpenTextTab[]>([]);
+  const openTabsRef = useRef<OpenTextTab[]>([]);
+  openTabsRef.current = openTabs;
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
   const [nonTextNotice, setNonTextNotice] = useState<{ path: string; reason: string } | null>(null);
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
@@ -584,6 +586,10 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
           setDeletedPaths(new Set());
           setEditedTexts(new Map());
           setReplacedFiles(new Map());
+          for (const tab of openTabsRef.current) {
+            disposeEditorModel(tab.id);
+          }
+          openTabsRef.current = [];
           setOpenTabs([]);
           setActiveTabPath(null);
           setSearchQuery('');
@@ -613,6 +619,17 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
   useEffect(() => {
     void loadArchive(true);
   }, [loadArchive]);
+
+  // 卸载时释放本会话所有虚拟标签的 Monaco 模型（避免模块级缓存泄漏）
+  useEffect(
+    () => () => {
+      for (const tab of openTabsRef.current) {
+        disposeEditorModel(tab.id);
+      }
+      openTabsRef.current = [];
+    },
+    [],
+  );
 
   const pendingChangeCount = deletedPaths.size + editedTexts.size + replacedFiles.size;
 
@@ -702,13 +719,15 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
           next.delete(entryPath);
           return next;
         });
+        const closing = openTabs.find((tab) => tab.path === entryPath);
+        if (closing) disposeEditorModel(closing.id);
         setOpenTabs((prev) => prev.filter((tab) => tab.path !== entryPath));
         if (activeTabPath === entryPath) setActiveTabPath(null);
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeTabPath],
+    [activeTabPath, openTabs],
   );
 
   const handleAddFileInDir = useCallback(async (dirPath: string) => {
@@ -779,12 +798,19 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
           next.delete(entryPath);
           return next;
         });
+        const closing = openTabs.find((tab) => tab.path === entryPath);
+        if (closing) disposeEditorModel(closing.id);
         setOpenTabs((prev) => prev.filter((tab) => tab.path !== entryPath));
         if (activeTabPath === entryPath) setActiveTabPath(null);
         return;
       }
 
       setDeletedPaths((prev) => new Set(prev).add(entryPath));
+      for (const tab of openTabs) {
+        if (tab.path === entryPath || tab.path.startsWith(`${entryPath}/`)) {
+          disposeEditorModel(tab.id);
+        }
+      }
       setOpenTabs((prev) =>
         prev.filter((tab) => tab.path !== entryPath && !tab.path.startsWith(`${entryPath}/`)),
       );
@@ -792,7 +818,7 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
         setActiveTabPath(null);
       }
     },
-    [overview, replacedFiles, editedTexts, activeTabPath],
+    [overview, replacedFiles, editedTexts, activeTabPath, openTabs],
   );
 
   const handleUndoDelete = useCallback((entryPath: string) => {
@@ -853,15 +879,16 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
 
   const handleCloseTab = useCallback(
     (tabPath: string) => {
-      setOpenTabs((prev) => {
-        const next = prev.filter((t) => t.path !== tabPath);
-        if (activeTabPath === tabPath) {
-          setActiveTabPath(next.length > 0 ? next[next.length - 1].path : null);
-        }
-        return next;
-      });
+      const closing = openTabs.find((tab) => tab.path === tabPath);
+      if (closing) disposeEditorModel(closing.id);
+      const next = openTabs.filter((tab) => tab.path !== tabPath);
+      openTabsRef.current = next;
+      setOpenTabs(next);
+      if (activeTabPath === tabPath) {
+        setActiveTabPath(next.length > 0 ? next[next.length - 1].path : null);
+      }
     },
-    [activeTabPath],
+    [activeTabPath, openTabs],
   );
 
   const executeApplyChanges = useCallback(
@@ -1042,11 +1069,11 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
       {overview ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface/50 px-3 py-2">
           <div className="flex min-w-0 items-center gap-2 text-ui-xs">
-            <span className="rounded bg-terminal-blue/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-terminal-blue">
+            <span className="rounded bg-terminal-blue/12 px-1.5 py-0.5 font-mono text-ui-xs font-semibold uppercase text-terminal-blue">
               {overview.format}
             </span>
             {session.source.kind === 'sftp' ? (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-terminal-blue/12 px-1.5 py-0.5 text-[10px] font-medium text-terminal-blue">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-terminal-blue/12 px-1.5 py-0.5 text-ui-xs font-medium text-terminal-blue">
                 <Server className="size-3" />
                 <span>{session.source.hostName}</span>
               </span>
@@ -1077,7 +1104,7 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
                   className={cn(
                     'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-ui-xs font-medium transition-colors select-none',
                     backupBak
-                      ? 'border-accent/50 bg-accent/15 text-foreground'
+                      ? 'border-border-hover bg-selected text-foreground'
                       : 'border-border/70 bg-surface/60 text-foreground-subtle hover:bg-hover hover:text-foreground',
                   )}
                 >
@@ -1085,7 +1112,7 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
                     className={cn(
                       'flex size-3.5 items-center justify-center rounded-[3px] border transition-colors',
                       backupBak
-                        ? 'border-accent bg-accent text-accent-foreground'
+                        ? 'border-border-hover bg-selected text-foreground'
                         : 'border-foreground-subtlest/50',
                     )}
                   >
@@ -1096,7 +1123,7 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
 
                 {pendingChangeCount > 0 ? (
                   <>
-                    <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
+                    <span className="rounded-full bg-warning/15 px-2 py-0.5 text-ui-2xs font-medium text-warning">
                       {t('archiveEditor.pendingCount', { count: pendingChangeCount })}
                     </span>
                     <Button
@@ -1389,10 +1416,14 @@ const ArchiveSessionView = memo(function ArchiveSessionView({
                     onCursorChange={(line, col) => setCursorPos({ line, col })}
                   />
                 </div>
-                <div className="flex h-6 shrink-0 items-center justify-between border-t border-border/60 bg-surface/70 px-3 font-mono text-[11px] text-foreground-subtle">
+                <div className="flex h-6 shrink-0 items-center justify-between border-t border-border/60 bg-surface/70 px-3 font-mono text-ui-2xs text-foreground-subtle">
                   <span className="truncate">{activeTab.path}</span>
                   <span>
-                    Ln {cursorPos.line}, Col {cursorPos.col} · {activeTab.languageId.toUpperCase()}
+                    {t('editor.cursorPosition', {
+                      line: cursorPos.line,
+                      column: cursorPos.col,
+                      defaultValue: '第 {{line}} 行，第 {{column}} 列',
+                    })} · {activeTab.languageId.toUpperCase()}
                   </span>
                 </div>
               </>
@@ -1643,7 +1674,7 @@ export const ArchiveEditorScreen = memo(function ArchiveEditorScreen() {
                         <PackageOpen className="size-3.5 shrink-0 text-terminal-blue" />
                       )}
                       {session.format ? (
-                        <span className="shrink-0 rounded bg-surface/80 px-1 text-[10px] font-mono uppercase text-foreground-subtlest">
+                        <span className="shrink-0 rounded bg-surface/80 px-1 text-ui-xs font-mono uppercase text-foreground-subtlest">
                           {session.format}
                         </span>
                       ) : null}

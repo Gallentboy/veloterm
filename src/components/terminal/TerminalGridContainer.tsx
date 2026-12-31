@@ -1,4 +1,5 @@
 import { Maximize2, Minimize2, Terminal, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -74,6 +75,7 @@ export function TerminalGridContainer({
   onRecordingChange,
   onReconnectSession,
 }: TerminalGridContainerProps) {
+  const { t } = useTranslation();
   const isGrid = layoutMode === 'grid';
   const hasMaximized = maximizedSessionId !== null;
   // 单屏最大化时退化为 1×1 网格，避免被多列模板约束在单列内
@@ -82,7 +84,7 @@ export function TerminalGridContainer({
   return (
     <div
       role={isGrid ? 'grid' : undefined}
-      aria-label={isGrid ? '多终端平铺网格视图' : undefined}
+      aria-label={isGrid ? t('terminal.grid.aria', '多终端平铺网格视图') : undefined}
       className={cn(
         'min-h-0 w-full flex-1 overflow-hidden',
         // 标签页模式右/底 padding 为 0：监控条贴面板右缘与底缘（留白会让药丸条
@@ -93,7 +95,7 @@ export function TerminalGridContainer({
       {sessions.map((session) => {
         const isActive = session.id === activeSessionId;
         const isMaximized = session.id === maximizedSessionId;
-        const title = session.customTitle || session.shellLabel || '终端';
+        const title = session.customTitle || session.shellLabel || t('terminal.defaultTab');
         // 会话可见性：宫格模式全部可见（单屏最大化期间仅保留该会话）；标签页模式仅激活 Tab 可见
         const sessionVisible = isGrid ? !hasMaximized || isMaximized : isActive;
 
@@ -141,11 +143,11 @@ export function TerminalGridContainer({
                     isActive ? 'bg-primary' : 'bg-foreground-subtlest',
                   )}
                 />
-                <span className="truncate font-mono text-[11px]">{title}</span>
+                <span className="truncate font-mono text-ui-2xs">{title}</span>
               </div>
 
               <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 transition-opacity">
-                <ControlHintTooltip title="放大该终端（双击顶栏）" side="bottom">
+                <ControlHintTooltip title={t('terminal.grid.maximizeHint', '放大该终端（双击顶栏）')} side="bottom">
                   <Button
                     type="button"
                     variant="ghost"
@@ -159,7 +161,7 @@ export function TerminalGridContainer({
                     <Maximize2 className="size-2.5" />
                   </Button>
                 </ControlHintTooltip>
-                <ControlHintTooltip title="关闭该终端" side="bottom">
+                <ControlHintTooltip title={t('terminal.grid.closeHint', '关闭该终端')} side="bottom">
                   <Button
                     type="button"
                     variant="ghost"
@@ -186,12 +188,16 @@ export function TerminalGridContainer({
               <div className="flex items-center gap-2 min-w-0">
                 <Terminal className="size-3.5 text-primary shrink-0" />
                 <span className="font-semibold text-foreground truncate">{title}</span>
-                <span className="rounded bg-primary/10 px-1.5 py-0.2 font-mono text-[10px] text-primary">
-                  单屏最大化
+                <span className="rounded bg-primary/10 px-1.5 py-0.2 font-mono text-ui-xs text-primary">
+                  {t('terminal.grid.maximized', '单屏最大化')}
                 </span>
               </div>
               <div className="flex items-center gap-1">
-                <ControlHintTooltip title="还原网格多屏" shortcut="Esc" side="bottom">
+                <ControlHintTooltip
+                  title={t('terminal.grid.restoreHint', '还原网格多屏')}
+                  shortcut="Esc"
+                  side="bottom"
+                >
                   <Button
                     type="button"
                     variant="ghost"

@@ -83,6 +83,19 @@ struct SessionState {
     /// 后续若再出现改密提示（弱密码被 PAM 拒绝重来）则回置 false——第一轮
     /// retype 匹配虽已写库，流程没走完就绝不能放行。
     flow_verified: bool,
+    /// 回写任务正在锁外执行（防重复触发；完成后置回 false）
+    write_in_flight: bool,
+}
+
+/// 待回写密码的锁外快照：`feed_input` 在持有 sessions 锁时仅拷贝字段，
+/// 真正的 SQLCipher 写与 Tauri 事件发射在释放锁后执行。
+struct PendingPasswordWrite {
+    terminal_id: usize,
+    new_pw: String,
+    host_id: usize,
+    app_handle: Option<tauri::AppHandle>,
+    output_channel: Option<tauri::ipc::Channel<Vec<u8>>>,
+    detected_prompt_text: String,
 }
 
 /// 全局注册表：terminal_id → 状态
@@ -229,83 +242,107 @@ impl PasswdInputLog {
     /// 输入流：捕获态时记录按键（处理退格），回车提交。
     /// 在 terminal_write 调用（旁路镜像，不影响正常转发）。
     pub fn feed_input(&self, terminal_id: usize, chunk: &[u8]) {
-        let mut map = self.sessions.lock().unwrap();
-        let Some(sc) = map.get_mut(&terminal_id) else {
-            return;
-        };
-        if sc.await_kind.is_none() {
-            return;
-        }
-        for &b in chunk {
-            match b {
-                b'\r' | b'\n' => {
-                    let line = String::from_utf8_lossy(&sc.buf).into_owned();
-                    sc.buf.clear();
-                    let kind = sc.await_kind.take();
-                    match kind {
-                        Some(Await::Current) => {
-                            sc.current_entry = Some(line);
-                        }
-                        Some(Await::New) => {
-                            sc.new_entries.push(line);
-                        }
-                        Some(Await::Retype) => {
-                            sc.new_entries.push(line.clone());
-                            // Retype 提交即判定：new==retype 且非空 → 认证通过
-                            // （协议判据，与 DB 回写无关——见 flow_verified）。
-                            // （get 而非索引：仓库 deny indexing_slicing）
-                            let n = sc.new_entries.len();
-                            if n >= 2
-                                && let Some(prev) = sc.new_entries.get(n - 2)
-                                && *prev == line
-                                && !line.is_empty()
-                            {
-                                sc.flow_verified = true;
-                                self.try_write_password(terminal_id, sc, &line);
+        let mut pending_write: Option<PendingPasswordWrite> = None;
+        {
+            let mut map = self.sessions.lock().unwrap();
+            let Some(sc) = map.get_mut(&terminal_id) else {
+                return;
+            };
+            if sc.await_kind.is_none() {
+                return;
+            }
+            for &b in chunk {
+                match b {
+                    b'\r' | b'\n' => {
+                        let line = String::from_utf8_lossy(&sc.buf).into_owned();
+                        sc.buf.clear();
+                        let kind = sc.await_kind.take();
+                        match kind {
+                            Some(Await::Current) => {
+                                sc.current_entry = Some(line);
                             }
+                            Some(Await::New) => {
+                                sc.new_entries.push(line);
+                            }
+                            Some(Await::Retype) => {
+                                sc.new_entries.push(line.clone());
+                                // Retype 提交即判定：new==retype 且非空 → 认证通过
+                                // （协议判据，与 DB 回写无关——见 flow_verified）。
+                                // （get 而非索引：仓库 deny indexing_slicing）
+                                let n = sc.new_entries.len();
+                                if n >= 2
+                                    && let Some(prev) = sc.new_entries.get(n - 2)
+                                    && *prev == line
+                                    && !line.is_empty()
+                                {
+                                    sc.flow_verified = true;
+                                    if !sc.written && !sc.write_in_flight {
+                                        if let Some(host_id) = sc.host_id {
+                                            // 仅拷贝快照，真正的写库/发事件在锁外做
+                                            sc.write_in_flight = true;
+                                            pending_write = Some(PendingPasswordWrite {
+                                                terminal_id,
+                                                new_pw: line,
+                                                host_id,
+                                                app_handle: sc.app_handle.clone(),
+                                                output_channel: sc.output_channel.clone(),
+                                                detected_prompt_text: sc
+                                                    .detected_prompt_text
+                                                    .clone(),
+                                            });
+                                        } else {
+                                            log::debug!(
+                                                "[SSH {}] shell-passwd: password confirmed but no host_id, skip DB write",
+                                                terminal_id
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            None => {}
                         }
-                        None => {}
                     }
+                    0x7f | 0x08 => {
+                        sc.buf.pop();
+                    }
+                    _ => sc.buf.push(b),
                 }
-                0x7f | 0x08 => {
-                    sc.buf.pop();
+            }
+        }
+        // 锁已释放：执行可能较慢的 SQLCipher 写 + Tauri 事件发射
+        if let Some(job) = pending_write {
+            let wrote = Self::write_password_now(&job);
+            let mut map = self.sessions.lock().unwrap();
+            if let Some(sc) = map.get_mut(&job.terminal_id) {
+                sc.write_in_flight = false;
+                if wrote {
+                    sc.written = true;
                 }
-                _ => sc.buf.push(b),
             }
         }
     }
 
-    /// 回写数据库（锁定已释放后调用——本方法需要 &self 但不锁 map）
-    fn try_write_password(&self, terminal_id: usize, sc: &mut SessionState, new_pw: &str) {
-        if sc.written {
-            return;
-        }
-        let Some(host_id) = sc.host_id else {
-            log::debug!(
-                "[SSH {}] shell-passwd: password confirmed but no host_id, skip DB write",
-                terminal_id
-            );
-            return;
-        };
+    /// 回写数据库（调用方不得持有 sessions 锁）：SQLCipher 写 + 事件发射
+    /// 全部在锁外完成，避免阻塞其他会话的输入/输出镜像。
+    fn write_password_now(job: &PendingPasswordWrite) -> bool {
         match crate::db::change_host_password(
-            host_id,
-            new_pw,
+            job.host_id,
+            &job.new_pw,
             "shell-passwd",
-            sc.app_handle.as_ref(),
+            job.app_handle.as_ref(),
         ) {
             Ok(true) => {
-                sc.written = true;
                 log::info!(
                     "[SSH {}] shell-passwd: password changed via shell passwd, host {} updated",
-                    terminal_id,
-                    host_id
+                    job.terminal_id,
+                    job.host_id
                 );
                 // 终端提示（SSH 服务端风格纯文本，按会话语言适配）：
                 // 用户输完 retype 回车的瞬间就发——本地操作先于服务端响应
                 // 到达，不会被服务器输出冲掉
-                if let Some(ch) = sc.output_channel.as_ref() {
+                if let Some(ch) = job.output_channel.as_ref() {
                     // 用已捕获的提示词检测语言（含 CJK 即中文）
-                    let has_cjk = sc
+                    let has_cjk = job
                         .detected_prompt_text
                         .chars()
                         .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
@@ -316,15 +353,23 @@ impl PasswdInputLog {
                     };
                     let _ = ch.send(notice.as_bytes().to_vec());
                 }
+                true
             }
             Ok(false) => {
                 log::debug!(
                     "[SSH {}] shell-passwd: host {} is not password-auth, skip",
-                    terminal_id, host_id
+                    job.terminal_id,
+                    job.host_id
                 );
+                false
             }
             Err(e) => {
-                log::warn!("[SSH {}] shell-passwd: DB write failed: {}", terminal_id, e);
+                log::warn!(
+                    "[SSH {}] shell-passwd: DB write failed: {}",
+                    job.terminal_id,
+                    e
+                );
+                false
             }
         }
     }

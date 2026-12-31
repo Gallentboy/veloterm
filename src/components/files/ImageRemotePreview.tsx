@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { ImagePreview } from '@/components/files/ImagePreview';
-import { downloadRemoteFile, type TransferProgress } from '@/services/sftpService';
+import { downloadRemoteFile, type TransferHandle, type TransferProgress } from '@/services/sftpService';
 import { Spinner } from '@/components/ui/spinner';
 
 export interface ImageRemotePreviewProps {
@@ -29,9 +29,12 @@ export function ImageRemotePreview({ sessionId, remotePath }: ImageRemotePreview
   const [error, setError] = useState<string | null>(null);
 
   const localPathRef = useRef<string | null>(null);
+  /** 在途下载传输句柄（卸载/重载时取消） */
+  const handleRef = useRef<TransferHandle | null>(null);
   /** 后端转码产生的 PNG（卸载时一并删除） */
   const convertedFilesRef = useRef<Set<string>>(new Set());
-  const disposedRef = useRef(false);
+  /** 下载运行序号：props 变化/重试/卸载时递增，丢弃过期异步回调 */
+  const runSeqRef = useRef(0);
 
   /** ImagePreview 转码完成回调：收集路径供卸载时释放 */
   const handleConvertedFile = useCallback((path: string) => {
@@ -39,47 +42,79 @@ export function ImageRemotePreview({ sessionId, remotePath }: ImageRemotePreview
   }, []);
 
   const startDownload = useCallback(async () => {
+    const runSeq = ++runSeqRef.current;
+    // 重试时清理上一次失败遗留的临时文件
+    const prevTemp = localPathRef.current;
+    if (prevTemp) {
+      localPathRef.current = null;
+      void invoke('release_pdf_temp_files', { paths: [prevTemp] }).catch(() => undefined);
+    }
     setStage('downloading');
     setProgress(null);
     setError(null);
+    setLocalPath(null);
 
-    // 本地临时路径：文件名带远程路径短哈希，避免同名不同目录互相覆盖
-    const hash = Array.from(remotePath).reduce(
-      (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0),
-      0,
-    );
-    const baseName = remotePath.split('/').pop() ?? 'image';
-    const local = await invoke<string>('pdf_temp_path', {
-      fileName: `${hash.toString(16)}_${baseName}`,
-      kind: 'img',
-    });
-    localPathRef.current = local;
-
+    let handle: TransferHandle | null = null;
     try {
-      const handle = await downloadRemoteFile(sessionId, remotePath, local, (p) => {
-        if (disposedRef.current) return;
+      // 本地临时路径：文件名带远程路径短哈希，避免同名不同目录互相覆盖
+      const hash = Array.from(remotePath).reduce(
+        (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0),
+        0,
+      );
+      const baseName = remotePath.split('/').pop() ?? 'image';
+      const local = await invoke<string>('pdf_temp_path', {
+        fileName: `${hash.toString(16)}_${baseName}`,
+        kind: 'img',
+      });
+      if (runSeq !== runSeqRef.current) {
+        void invoke('release_pdf_temp_files', { paths: [local] }).catch(() => undefined);
+        return;
+      }
+      localPathRef.current = local;
+
+      handle = await downloadRemoteFile(sessionId, remotePath, local, (p) => {
+        if (runSeq !== runSeqRef.current) return;
         setProgress(p);
       });
+      handleRef.current = handle;
+      if (runSeq !== runSeqRef.current) {
+        handle.cancel();
+        if (handleRef.current === handle) handleRef.current = null;
+        return;
+      }
       await handle.done;
-      if (disposedRef.current) return;
+      if (runSeq !== runSeqRef.current) return;
       setLocalPath(local);
       setStage('ready');
     } catch (e) {
-      if (disposedRef.current) return;
+      if (runSeq !== runSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setStage('error');
+    } finally {
+      if (handleRef.current === handle) {
+        handleRef.current = null;
+      }
     }
   }, [sessionId, remotePath]);
 
   useEffect(() => {
-    disposedRef.current = false;
     void startDownload();
     return () => {
-      disposedRef.current = true;
+      runSeqRef.current += 1;
+      if (handleRef.current) {
+        handleRef.current.cancel();
+        handleRef.current = null;
+      }
       const paths: string[] = [];
-      if (localPathRef.current) paths.push(localPathRef.current);
+      if (localPathRef.current) {
+        paths.push(localPathRef.current);
+        localPathRef.current = null;
+      }
       paths.push(...convertedFilesRef.current);
-      void invoke('release_pdf_temp_files', { paths }).catch(() => undefined);
+      convertedFilesRef.current.clear();
+      if (paths.length > 0) {
+        void invoke('release_pdf_temp_files', { paths }).catch(() => undefined);
+      }
     };
   }, [startDownload]);
 

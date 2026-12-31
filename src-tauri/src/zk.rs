@@ -288,10 +288,20 @@ pub async fn zk_connect(
     // 目标取地址串里的第一个 host:port（中继模式下多地址无意义）。
     let (connect_str, bridge, bridge_shutdown) = if let Some(relay_cfg) = relay {
         let target = endpoints.split(',').next().unwrap_or_default().trim();
-        let (host, port) = target
+        let (host_raw, port) = target
             .rsplit_once(':')
             .ok_or_else(|| format!("中继模式需单一目标 host:port（当前 \"{endpoints}\"）"))?;
         let port: u16 = port.parse().map_err(|_| format!("端口非法：{port}"))?;
+        // IPv6 字面量形如 `[::1]:2181`：rsplit_once 得到的 host 还带方括号，
+        // 构造 TargetAddr 前去掉（中继服务端按裸地址解析）
+        let host = host_raw
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host_raw)
+            .trim();
+        if host.is_empty() {
+            return Err(format!("中继模式目标主机为空（当前 \"{endpoints}\"）"));
+        }
         let ssh_endpoint =
             veloterm_relay_proto::frame::TargetAddr { host: host.to_string(), port };
         let listener = TcpListener::bind("127.0.0.1:0")

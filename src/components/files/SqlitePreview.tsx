@@ -82,11 +82,15 @@ export const SqlitePreview = memo(function SqlitePreview({
     handleContainerScroll,
   } = useCellTooltip();
 
+  /** 查询请求序号：快速切换表/重复执行时只采纳最后一次请求的结果 */
+  const querySeqRef = useRef(0);
+
   // 执行指定 SQL 查询
   const runQuery = useCallback(
     async (sql: string) => {
       const trimmed = sql.trim();
       if (!trimmed) return;
+      const seq = ++querySeqRef.current;
       setQueryLoading(true);
       setQueryError(null);
       setSortCol(null);
@@ -96,11 +100,15 @@ export const SqlitePreview = memo(function SqlitePreview({
           filePath,
           query: trimmed,
         });
+        if (seq !== querySeqRef.current) return;
         setQueryResult(res);
       } catch (err) {
+        if (seq !== querySeqRef.current) return;
         setQueryError(err instanceof Error ? err.message : String(err));
       } finally {
-        setQueryLoading(false);
+        if (seq === querySeqRef.current) {
+          setQueryLoading(false);
+        }
       }
     },
     [filePath],
@@ -108,10 +116,12 @@ export const SqlitePreview = memo(function SqlitePreview({
 
   // 加载数据库表元数据
   useEffect(() => {
+    let cancelled = false;
     setMetaLoading(true);
     setMetaError(null);
     invoke<SqliteMetadata>('read_sqlite_metadata', { filePath })
       .then((meta) => {
+        if (cancelled) return;
         setMetadata(meta);
         if (meta.defaultTable) {
           setActiveTable(meta.defaultTable);
@@ -121,11 +131,16 @@ export const SqlitePreview = memo(function SqlitePreview({
         }
       })
       .catch((err) => {
+        if (cancelled) return;
         setMetaError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        setMetaLoading(false);
+        if (!cancelled) setMetaLoading(false);
       });
+    return () => {
+      cancelled = true;
+      querySeqRef.current += 1;
+    };
   }, [filePath, runQuery]);
 
   // 切换选中数据表时自动刷新对应查询
@@ -139,20 +154,21 @@ export const SqlitePreview = memo(function SqlitePreview({
     [runQuery],
   );
 
-  const toggleSort = useCallback((colIndex: number) => {
-    setSortCol((prevCol) => {
-      if (prevCol !== colIndex) {
+  const toggleSort = useCallback(
+    (colIndex: number) => {
+      if (sortCol !== colIndex) {
+        setSortCol(colIndex);
         setSortOrder('asc');
-        return colIndex;
+        return;
       }
       setSortOrder((prevOrder) => {
         if (prevOrder === 'asc') return 'desc';
         if (prevOrder === 'desc') return null;
         return 'asc';
       });
-      return colIndex;
-    });
-  }, []);
+    },
+    [sortCol],
+  );
 
   const rawRows = queryResult?.rows || [];
   const columns = queryResult?.columns || [];
@@ -218,7 +234,7 @@ export const SqlitePreview = memo(function SqlitePreview({
     return (
       <div className={cn('flex h-full w-full items-center justify-center bg-popover text-ui-sm text-foreground-subtle', className)}>
         <Spinner className="size-5 mr-2" />
-        <span>正在读取 SQLite 数据库结构...</span>
+        <span>{t('files.sqliteReading', '正在读取 SQLite 数据库结构...')}</span>
       </div>
     );
   }
@@ -227,7 +243,7 @@ export const SqlitePreview = memo(function SqlitePreview({
     return (
       <div className={cn('flex h-full w-full flex-col items-center justify-center gap-2.5 bg-popover p-6 text-center', className)}>
         <AlertCircle className="size-6 text-destructive" />
-        <span className="text-ui-sm font-semibold text-foreground">无法打开 SQLite 数据库</span>
+        <span className="text-ui-sm font-semibold text-foreground">{t('files.sqliteOpenFailed', '无法打开 SQLite 数据库')}</span>
         <p className="max-w-md font-mono text-ui-xs text-foreground-subtle break-all">
           {metaError}
         </p>
@@ -242,7 +258,7 @@ export const SqlitePreview = memo(function SqlitePreview({
         <div className="flex items-center gap-2">
           {/* SQL 只读查询输入框 */}
           <div className="relative flex flex-1 items-center">
-            <span className="pointer-events-none absolute left-2.5 font-bold text-[11px] text-terminal-blue">
+            <span className="pointer-events-none absolute left-2.5 font-bold text-ui-2xs text-terminal-blue">
               SQL
             </span>
             <input
@@ -252,7 +268,7 @@ export const SqlitePreview = memo(function SqlitePreview({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void runQuery(sqlInput);
               }}
-              placeholder="输入 SELECT 只读查询语句..."
+              placeholder={t('files.sqliteSqlPlaceholder', '输入 SELECT 只读查询语句...')}
               className="h-7 w-full rounded-md border border-border/70 bg-background pr-16 pl-12 text-ui-xs text-foreground outline-none transition-colors focus:border-border font-mono"
             />
             <button
@@ -413,7 +429,7 @@ export const SqlitePreview = memo(function SqlitePreview({
 
         {totalRows === 0 && !queryLoading ? (
           <div className="flex h-32 items-center justify-center text-ui-sm text-foreground-subtle font-sans">
-            {deferredFilter ? t('files.noMatchingRows') : '无查询结果'}
+            {deferredFilter ? t('files.noMatchingRows') : t('files.sqliteNoResults', '无查询结果')}
           </div>
         ) : null}
       </div>
@@ -442,7 +458,7 @@ export const SqlitePreview = memo(function SqlitePreview({
               >
                 <Table2 className="size-3 text-foreground-subtle" />
                 <span className="max-w-[140px] truncate">{tbl.name}</span>
-                <span className="rounded bg-surface px-1 text-[10px] text-foreground-subtler">
+                <span className="rounded bg-surface px-1 text-ui-xs text-foreground-subtler">
                   {tbl.rowCount}
                 </span>
               </button>
@@ -458,7 +474,10 @@ export const SqlitePreview = memo(function SqlitePreview({
             </span>
           ) : (
             <span>
-              {rawRows.length} 行 · {columns.length} 列
+              {t('files.tableStats', '{{rows}} 行 · {{cols}} 列', {
+                rows: rawRows.length,
+                cols: columns.length,
+              })}
             </span>
           )}
         </div>

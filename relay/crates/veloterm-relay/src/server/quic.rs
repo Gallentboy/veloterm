@@ -81,6 +81,7 @@ pub async fn serve_quic(
                                 conn_limit.clone(),
                                 handshake_timeout,
                             ));
+                            while tasks.try_join_next().is_some() {}
                         }
                         Err(e) => warn!(error = %e, "QUIC 连接握手失败"),
                     },

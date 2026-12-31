@@ -71,15 +71,32 @@ const TERMINAL_THEME_TOKENS = {
   brightWhite: ['--color-terminal-bright-white', '#f8f8f8'],
 } satisfies Partial<Record<keyof ITheme, readonly [string, string]>>;
 
-/** 从 CSS 变量读取 terminal 主题色，跟随 dark/light 切换 */
+/** 主题切换只改这些属性（见 useTheme.applyTheme）；值变化即缓存失效 */
+function currentThemeSignature(): string {
+  if (typeof document === 'undefined') return '';
+  const root = document.documentElement;
+  return `${root.className}\u0000${root.getAttribute('data-theme-preset') ?? ''}\u0000${root.getAttribute('style') ?? ''}`;
+}
+
+let cachedThemeSignature: string | null = null;
+let cachedAppTheme: ITheme | null = null;
+
+/** 从 CSS 变量读取 terminal 主题色，跟随 dark/light 切换（按主题签名做模块级缓存） */
 export function getTerminalTheme(): ITheme {
+  const signature = currentThemeSignature();
+  if (cachedAppTheme && cachedThemeSignature === signature) {
+    return cachedAppTheme;
+  }
   const style = getComputedStyle(document.documentElement);
-  return Object.fromEntries(
+  const theme = Object.fromEntries(
     Object.entries(TERMINAL_THEME_TOKENS).map(([key, [tokenName, fallback]]) => [
       key,
       normalizeCssColor(readTerminalColor(style, tokenName, fallback), fallback),
     ]),
   ) as ITheme;
+  cachedThemeSignature = signature;
+  cachedAppTheme = theme;
+  return theme;
 }
 
 export function restrictInheritedTerminalTheme(
@@ -98,8 +115,20 @@ export function restrictInheritedTerminalTheme(
   return Object.keys(inheritedTheme).length > 0 ? inheritedTheme : undefined;
 }
 
+const mergedThemeCache = new WeakMap<ITheme, { signature: string; theme: ITheme }>();
+
 export function mergeTerminalTheme(profileTheme?: ITheme): ITheme {
   const appTheme = getTerminalTheme();
   const inheritedTheme = restrictInheritedTerminalTheme(profileTheme);
-  return inheritedTheme ? { ...appTheme, ...inheritedTheme } : appTheme;
+  if (!inheritedTheme) {
+    return appTheme;
+  }
+  const signature = cachedThemeSignature ?? currentThemeSignature();
+  const cached = mergedThemeCache.get(profileTheme as ITheme);
+  if (cached && cached.signature === signature) {
+    return cached.theme;
+  }
+  const merged = { ...appTheme, ...inheritedTheme };
+  mergedThemeCache.set(profileTheme as ITheme, { signature, theme: merged });
+  return merged;
 }

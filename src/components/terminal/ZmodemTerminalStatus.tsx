@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { terminalSessionRegistry } from '@/terminal/terminalSessionRegistry';
 
@@ -38,6 +39,7 @@ const CR_ERASE = '\r\x1b[2K';
  * ```
  */
 export function ZmodemTerminalStatus() {
+  const { i18n } = useTranslation();
   const startedAtRef = useRef<Map<number, number>>(new Map());
 
   useEffect(() => {
@@ -55,7 +57,9 @@ export function ZmodemTerminalStatus() {
 
       const isDownload = payload.direction === 'download';
       const arrow = isDownload ? '↓' : '↑';
-      const verb = isDownload ? '下载' : '上传';
+      const verb = isDownload
+        ? i18n.t('terminal.transfer.download', '下载')
+        : i18n.t('terminal.transfer.upload', '上传');
       const dim = '\x1b[90m';
       const reset = '\x1b[0m';
 
@@ -65,10 +69,14 @@ export function ZmodemTerminalStatus() {
           if (!payload.fileName && payload.transferred === 0) return;
           startedAtRef.current.set(numericId, Date.now());
           const name = payload.fileName ? `  ${payload.fileName}` : '';
-          term.write(`${CR_ERASE}${dim}${arrow} 开始${verb}${name}${reset}`);
+          term.write(
+            `${CR_ERASE}${dim}${i18n.t('terminal.transfer.start', '{{arrow}} 开始{{verb}}{{name}}', { arrow, verb, name })}${reset}`,
+          );
           return;
         }
-        const parts = [`${arrow} ${verb}中…`];
+        const parts = [
+          i18n.t('terminal.transfer.progress', '{{arrow}} {{verb}}中…', { arrow, verb }),
+        ];
         if (payload.fileName) parts.push(payload.fileName);
         // 进度：已传/总量 + 百分比（总量未知时只显示已传）
         if (payload.total > 0) {
@@ -92,7 +100,11 @@ export function ZmodemTerminalStatus() {
       startedAtRef.current.delete(numericId);
       const ok = !payload.error;
       const cancelled = payload.error === 'cancelled';
-      const head = ok ? `${arrow} ${verb}完成` : `${arrow} ${verb}${cancelled ? '已取消' : '失败'}`;
+      const head = ok
+        ? i18n.t('terminal.transfer.complete', '{{arrow}} {{verb}}完成', { arrow, verb })
+        : cancelled
+          ? i18n.t('terminal.transfer.cancelled', '{{arrow}} {{verb}}已取消', { arrow, verb })
+          : i18n.t('terminal.transfer.failed', '{{arrow}} {{verb}}失败', { arrow, verb });
       const parts: string[] = [head];
       // 完成行展示真实文件名（后端多文件时给出「首个 等 N 个文件」）
       const shownName = payload.fileName?.trim();
@@ -104,7 +116,11 @@ export function ZmodemTerminalStatus() {
         if (payload.speedBps > 0) parts.push(`${formatBytes(payload.speedBps)}/s`);
         // 用时：无条件显示（快传也显示，<1s 用两位小数）
         if (elapsedMs > 0) {
-          parts.push(`用时 ${elapsedMs >= 1000 ? (elapsedMs / 1000).toFixed(1) : (elapsedMs / 1000).toFixed(2)}s`);
+          const elapsedSeconds =
+            elapsedMs >= 1000 ? (elapsedMs / 1000).toFixed(1) : (elapsedMs / 1000).toFixed(2);
+          parts.push(
+            i18n.t('terminal.transfer.elapsed', '用时 {{seconds}}s', { seconds: elapsedSeconds }),
+          );
         }
       }
       const color = ok ? '\x1b[32m' : '\x1b[33m';
@@ -118,12 +134,12 @@ export function ZmodemTerminalStatus() {
 
     return () => {
       disposed = true;
-      // 兜底：组件卸载时仍在传输（或事件丢失）的会话，恢复光标，
+      // 兑底：组件卸载时仍在传输（或事件丢失）的会话，恢复光标，
       // 避免光标永久隐藏
       startedAtRef.current.clear();
       void unlistenPromise.then((fns) => fns.forEach((fn) => fn()));
     };
-  }, []);
+  }, [i18n]);
 
   return null;
 }

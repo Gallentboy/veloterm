@@ -16,6 +16,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::text_detect::{MAX_EDITABLE_FILE_SIZE_BYTES, is_editable_text};
 
+/// 通用归档条目读取上限（提取/替换二进制等非文本编辑场景：64 MiB）
+const MAX_ARCHIVE_ENTRY_READ_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveFormat {
     Zip,
@@ -575,8 +578,22 @@ fn collect_tar_items<R: Read>(
 }
 
 fn read_entry_bytes_sync(archive_path: &Path, entry_path: &str) -> Result<Vec<u8>, String> {
+    read_entry_bytes_sync_limited(archive_path, entry_path, MAX_ARCHIVE_ENTRY_READ_BYTES)
+}
+
+fn read_entry_bytes_sync_limited(
+    archive_path: &Path,
+    entry_path: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
     let target = normalize_entry_path(entry_path);
     let format = ArchiveFormat::from_path(archive_path)?;
+    let too_large = |size: u64| {
+        format!(
+            "Entry '{entry_path}' exceeds the {} MiB entry size limit (size: {size} bytes)",
+            max_bytes / (1024 * 1024)
+        )
+    };
 
     match format {
         ArchiveFormat::Zip => {
@@ -595,10 +612,19 @@ fn read_entry_bytes_sync(archive_path: &Path, entry_path: &str) -> Result<Vec<u8
                     if entry.is_dir() {
                         return Err("Cannot read a directory entry".to_string());
                     }
-                    let mut buf = Vec::with_capacity(entry.size().min(1024 * 1024) as usize);
-                    entry
+                    // 先看声明大小（不信任 zip 头做预分配），再限量读取防 zip 炸弹
+                    let declared = entry.size();
+                    if declared > max_bytes {
+                        return Err(too_large(declared));
+                    }
+                    let mut buf = Vec::with_capacity((declared as usize).min(1024 * 1024));
+                    (&mut entry)
+                        .take(max_bytes + 1)
                         .read_to_end(&mut buf)
                         .map_err(|e| format!("Failed to decompress entry: {e}"))?;
+                    if buf.len() as u64 > max_bytes {
+                        return Err(too_large(buf.len() as u64));
+                    }
                     return Ok(buf);
                 }
             }
@@ -607,14 +633,14 @@ fn read_entry_bytes_sync(archive_path: &Path, entry_path: &str) -> Result<Vec<u8
         ArchiveFormat::Tar => {
             let file = File::open(archive_path).map_err(|e| format!("Failed to open tar: {e}"))?;
             let mut archive = tar::Archive::new(BufReader::new(file));
-            read_tar_entry_bytes(&mut archive, &target)
+            read_tar_entry_bytes(&mut archive, &target, max_bytes)
         }
         ArchiveFormat::TarGz => {
             let file =
                 File::open(archive_path).map_err(|e| format!("Failed to open tar.gz: {e}"))?;
             let decoder = GzDecoder::new(BufReader::new(file));
             let mut archive = tar::Archive::new(decoder);
-            read_tar_entry_bytes(&mut archive, &target)
+            read_tar_entry_bytes(&mut archive, &target, max_bytes)
         }
         ArchiveFormat::SevenZ => {
             let mut reader = sevenz_rust2::ArchiveReader::open(
@@ -628,15 +654,22 @@ fn read_entry_bytes_sync(archive_path: &Path, entry_path: &str) -> Result<Vec<u8
                     if entry.is_directory {
                         return Err("Cannot read a directory entry".to_string());
                     }
+                    if entry.size > max_bytes {
+                        return Err(too_large(entry.size));
+                    }
                     matched_raw_name = Some(entry.name.clone());
                     break;
                 }
             }
             let raw_name = matched_raw_name
                 .ok_or_else(|| format!("Entry '{target}' not found in archive"))?;
-            reader
+            let bytes = reader
                 .read_file(&raw_name)
-                .map_err(|e| format!("Failed to read 7z entry '{target}': {e}"))
+                .map_err(|e| format!("Failed to read 7z entry '{target}': {e}"))?;
+            if bytes.len() as u64 > max_bytes {
+                return Err(too_large(bytes.len() as u64));
+            }
+            Ok(bytes)
         }
         ArchiveFormat::Rar => {
             let mut cursor = unrar::Archive::new(archive_path)
@@ -651,9 +684,16 @@ fn read_entry_bytes_sync(archive_path: &Path, entry_path: &str) -> Result<Vec<u8
                     if header_state.entry().is_directory() {
                         return Err("Cannot read a directory entry".to_string());
                     }
+                    let declared = header_state.entry().unpacked_size;
+                    if declared > max_bytes {
+                        return Err(too_large(declared));
+                    }
                     let (bytes, _rest) = header_state
                         .read()
                         .map_err(|e| format!("Failed to decompress rar entry '{target}': {e}"))?;
+                    if bytes.len() as u64 > max_bytes {
+                        return Err(too_large(bytes.len() as u64));
+                    }
                     return Ok(bytes);
                 }
                 cursor = header_state
@@ -668,12 +708,13 @@ fn read_entry_bytes_sync(archive_path: &Path, entry_path: &str) -> Result<Vec<u8
 fn read_tar_entry_bytes<R: Read>(
     archive: &mut tar::Archive<R>,
     target: &str,
+    max_bytes: u64,
 ) -> Result<Vec<u8>, String> {
     let entries = archive
         .entries()
         .map_err(|e| format!("Failed to read tar entries: {e}"))?;
     for entry_res in entries {
-        let mut entry = entry_res.map_err(|e| format!("Failed to read tar entry: {e}"))?;
+        let entry = entry_res.map_err(|e| format!("Failed to read tar entry: {e}"))?;
         let norm = entry
             .path()
             .map(|p| normalize_entry_path(&p.to_string_lossy()))
@@ -682,10 +723,25 @@ fn read_tar_entry_bytes<R: Read>(
             if entry.header().entry_type().is_dir() {
                 return Err("Cannot read a directory entry".to_string());
             }
-            let mut buf = Vec::new();
+            let declared = entry.header().size().unwrap_or(0);
+            if declared > max_bytes {
+                return Err(format!(
+                    "Entry '{target}' exceeds the {} MiB entry size limit (size: {declared} bytes)",
+                    max_bytes / (1024 * 1024)
+                ));
+            }
+            let mut buf = Vec::with_capacity((declared as usize).min(1024 * 1024));
             entry
+                .take(max_bytes + 1)
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("Failed to read tar entry bytes: {e}"))?;
+            if buf.len() as u64 > max_bytes {
+                return Err(format!(
+                    "Entry '{target}' exceeds the {} MiB entry size limit (size: {} bytes)",
+                    max_bytes / (1024 * 1024),
+                    buf.len()
+                ));
+            }
             return Ok(buf);
         }
     }
@@ -696,7 +752,12 @@ fn read_entry_text_sync(
     archive_path: &Path,
     entry_path: &str,
 ) -> Result<ArchiveEntryTextPayload, String> {
-    let bytes = read_entry_bytes_sync(archive_path, entry_path)?;
+    // 限量读取（上限 5MiB+1）：不把超大条目整块读进内存后再报超限
+    let bytes = read_entry_bytes_sync_limited(
+        archive_path,
+        entry_path,
+        MAX_EDITABLE_FILE_SIZE_BYTES + 1,
+    )?;
     let size = bytes.len() as u64;
     if size > MAX_EDITABLE_FILE_SIZE_BYTES {
         let max_mb = MAX_EDITABLE_FILE_SIZE_BYTES / (1024 * 1024);

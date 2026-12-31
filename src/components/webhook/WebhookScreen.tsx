@@ -64,12 +64,12 @@ const METHOD_COLORS: Record<string, string> = {
   POST: 'text-terminal-green bg-terminal-green/10 border-terminal-green/20',
   PUT: 'text-terminal-yellow bg-terminal-yellow/10 border-terminal-yellow/20',
   DELETE: 'text-destructive bg-destructive/10 border-destructive/20',
-  PATCH: 'text-purple-400 bg-purple-400/10 border-purple-400/20',
+  PATCH: 'text-terminal-magenta bg-terminal-magenta/10 border-terminal-magenta/20',
   ANY: 'text-foreground-subtle bg-surface border-border',
 };
 
 /** 解析或回退提取规则中的全部流水线步骤 */
-function extractRuleSteps(r: WebhookRule, defaultStepPrefix = 'Step'): WebhookActionStep[] {
+function extractRuleSteps(r: WebhookRule, defaultStepPrefix: string): WebhookActionStep[] {
   if (r.actions && r.actions.length > 0) return r.actions;
   if (r.actionsJson) {
     try {
@@ -287,7 +287,7 @@ export function WebhookScreen() {
 
   // 选中规则
   const handleSelectRule = (r: WebhookRule) => {
-    const steps = extractRuleSteps(r);
+    const steps = extractRuleSteps(r, t('webhook.defaultStep'));
     setSelectedRuleId(r.id);
     setEditingRule({ ...r, actions: steps });
     setCollapsedStepKeys({});
@@ -300,7 +300,7 @@ export function WebhookScreen() {
     setSavingRule(true);
     const steps = editingRule.actions && editingRule.actions.length > 0
       ? editingRule.actions
-      : extractRuleSteps(editingRule);
+      : extractRuleSteps(editingRule, t('webhook.defaultStep'));
     const firstStep = steps[0];
     const ruleToSave: WebhookRule = {
       ...editingRule,
@@ -356,7 +356,7 @@ export function WebhookScreen() {
     if (!editingRule) return;
     const currentSteps = editingRule.actions && editingRule.actions.length > 0
       ? editingRule.actions
-      : extractRuleSteps(editingRule);
+      : extractRuleSteps(editingRule, t('webhook.defaultStep'));
     const nextSteps = currentSteps.map((s, i) => (i === index ? { ...s, ...patch } : s));
     setEditingRule({ ...editingRule, actions: nextSteps });
   };
@@ -365,7 +365,7 @@ export function WebhookScreen() {
     if (!editingRule) return;
     const currentSteps = editingRule.actions && editingRule.actions.length > 0
       ? editingRule.actions
-      : extractRuleSteps(editingRule);
+      : extractRuleSteps(editingRule, t('webhook.defaultStep'));
     const newIdx = currentSteps.length + 1;
     const stepPrefix = t('webhook.stepIndex', { defaultValue: '步骤' });
     const newStep: WebhookActionStep = {
@@ -385,7 +385,7 @@ export function WebhookScreen() {
     if (!editingRule) return;
     const currentSteps = editingRule.actions && editingRule.actions.length > 0
       ? editingRule.actions
-      : extractRuleSteps(editingRule);
+      : extractRuleSteps(editingRule, t('webhook.defaultStep'));
     if (currentSteps.length <= 1) return;
     const nextSteps = currentSteps.filter((_, i) => i !== index);
     setEditingRule({ ...editingRule, actions: nextSteps });
@@ -395,7 +395,7 @@ export function WebhookScreen() {
     if (!editingRule) return;
     const currentSteps = [...(editingRule.actions && editingRule.actions.length > 0
       ? editingRule.actions
-      : extractRuleSteps(editingRule))];
+      : extractRuleSteps(editingRule, t('webhook.defaultStep')))];
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
     if (targetIndex < 0 || targetIndex >= currentSteps.length) return;
     const temp = currentSteps[index];
@@ -408,12 +408,12 @@ export function WebhookScreen() {
     if (!editingRule) return;
     const currentSteps = editingRule.actions && editingRule.actions.length > 0
       ? editingRule.actions
-      : extractRuleSteps(editingRule);
+      : extractRuleSteps(editingRule, t('webhook.defaultStep'));
     const target = currentSteps[index];
     const duplicated: WebhookActionStep = {
       ...target,
       id: `step_${Date.now()}_${currentSteps.length + 1}`,
-      name: `${target.name || '步骤'} (${t('webhook.duplicateStep', { defaultValue: '副本' })})`,
+      name: `${target.name || t('webhook.defaultStep')} (${t('webhook.duplicateStep', { defaultValue: '副本' })})`,
     };
     const nextSteps = [...currentSteps];
     nextSteps.splice(index + 1, 0, duplicated);
@@ -769,7 +769,7 @@ export function WebhookScreen() {
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={cn(
-                              'px-2 py-0.5 rounded text-[11px] font-mono font-bold border uppercase tracking-wider',
+                              'px-2 py-0.5 rounded text-ui-2xs font-mono font-bold border uppercase tracking-wider',
                               METHOD_COLORS[r.method] || METHOD_COLORS.ANY,
                             )}
                           >
@@ -955,7 +955,7 @@ export function WebhookScreen() {
                 {(() => {
                   const currentSteps = editingRule.actions && editingRule.actions.length > 0
                     ? editingRule.actions
-                    : extractRuleSteps(editingRule);
+                    : extractRuleSteps(editingRule, t('webhook.defaultStep'));
                   const isMultiStep = currentSteps.length > 1;
 
                   return (
@@ -966,7 +966,7 @@ export function WebhookScreen() {
                           <span className="text-ui-sm font-semibold text-foreground">
                             {t('webhook.pipeline', { defaultValue: '动作执行流水线' })}
                           </span>
-                          <span className="rounded-full bg-surface px-2 py-0.5 font-mono text-[11px] text-foreground-subtle border border-border/50 select-none">
+                          <span className="rounded-full bg-surface px-2 py-0.5 font-mono text-ui-2xs text-foreground-subtle border border-border/50 select-none">
                             {currentSteps.length} {t('webhook.stepIndex', { defaultValue: '步骤' })}
                           </span>
                         </div>
@@ -1046,7 +1046,7 @@ export function WebhookScreen() {
                                       !isCollapsed && 'rotate-90',
                                     )}
                                   />
-                                  <span className="flex size-5.5 shrink-0 items-center justify-center rounded-full bg-surface border border-border text-[11px] font-mono font-semibold text-foreground">
+                                  <span className="flex size-5.5 shrink-0 items-center justify-center rounded-full bg-surface border border-border text-ui-2xs font-mono font-semibold text-foreground">
                                     {idx + 1}
                                   </span>
                                   <input
@@ -1059,11 +1059,11 @@ export function WebhookScreen() {
                                   />
                                   <span
                                     className={cn(
-                                      'hidden sm:inline-flex rounded px-1.5 py-0.5 text-[10px] font-mono select-none shrink-0',
+                                      'hidden sm:inline-flex rounded px-1.5 py-0.5 text-ui-xs font-mono select-none shrink-0',
                                       step.actionType === 'js_script'
                                         ? 'bg-terminal-yellow/15 text-terminal-yellow'
                                         : step.actionType === 'ssh_command'
-                                        ? 'bg-purple-500/15 text-purple-400'
+                                        ? 'bg-terminal-magenta/15 text-terminal-magenta'
                                         : 'bg-terminal-blue/15 text-terminal-blue',
                                     )}
                                   >
@@ -1076,7 +1076,7 @@ export function WebhookScreen() {
 
                                   {/* 折叠时在标题栏右侧展示代码预览 */}
                                   {isCollapsed && summaryText && (
-                                    <span className="text-[11px] text-foreground-subtlest font-mono truncate max-w-xs sm:max-w-md hidden md:inline ml-1">
+                                    <span className="text-ui-2xs text-foreground-subtlest font-mono truncate max-w-xs sm:max-w-md hidden md:inline ml-1">
                                       {summaryText}
                                     </span>
                                   )}
@@ -1141,7 +1141,7 @@ export function WebhookScreen() {
                                 <div className="p-3.5 space-y-3.5 animate-in fade-in duration-150">
                                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                                     <div className="space-y-1">
-                                      <label className="text-[11px] font-medium text-foreground-subtle">
+                                      <label className="text-ui-2xs font-medium text-foreground-subtle">
                                         {t('webhook.actionType')}
                                       </label>
                                       <SelectMenu
@@ -1154,7 +1154,7 @@ export function WebhookScreen() {
 
                                     {step.actionType === 'ssh_command' && (
                                       <div className="space-y-1">
-                                        <label className="flex items-center gap-1 text-[11px] font-medium text-foreground-subtle">
+                                        <label className="flex items-center gap-1 text-ui-2xs font-medium text-foreground-subtle">
                                           <Server className="size-3 text-foreground-subtle" />
                                           <span>{t('webhook.targetHost')}</span>
                                         </label>
@@ -1169,7 +1169,7 @@ export function WebhookScreen() {
 
                                     {step.actionType === 'local_command' && (
                                       <div className="space-y-1">
-                                        <label className="text-[11px] font-medium text-foreground-subtle">
+                                        <label className="text-ui-2xs font-medium text-foreground-subtle">
                                           {t('webhook.cwd')}
                                         </label>
                                         <input
@@ -1183,7 +1183,7 @@ export function WebhookScreen() {
                                     )}
 
                                     <div className="space-y-1">
-                                      <label className="flex items-center gap-1 text-[11px] font-medium text-foreground-subtle">
+                                      <label className="flex items-center gap-1 text-ui-2xs font-medium text-foreground-subtle">
                                         <Clock className="size-3 text-foreground-subtle" />
                                         <span>{t('webhook.stepTimeout', { defaultValue: '步骤独立超时 (秒)' })}</span>
                                       </label>
@@ -1217,12 +1217,12 @@ export function WebhookScreen() {
 
                                   {/* 动作逻辑：JS 脚本嵌入 Monaco 编辑器；Shell 命令嵌入高亮文本框 */}
                                   <div className="space-y-1.5 pt-1">
-                                    <label className="text-[11px] font-medium text-foreground-subtle flex items-center justify-between">
+                                    <label className="text-ui-2xs font-medium text-foreground-subtle flex items-center justify-between">
                                       <span>
                                         {step.actionType === 'js_script' ? t('webhook.jsScript') : t('webhook.command')}
                                       </span>
                                       {step.actionType !== 'js_script' && isMultiStep && idx > 0 && (
-                                        <span className="text-[10px] text-foreground-subtlest font-mono">
+                                        <span className="text-ui-xs text-foreground-subtlest font-mono">
                                           {t('webhook.prevVariablesHint', { defaultValue: '可使用 ${prev.stdout} / ${prev.data.xxx}' })}
                                         </span>
                                       )}
@@ -1329,12 +1329,12 @@ export function WebhookScreen() {
                         >
                           {testResult.success ? t('webhook.execSuccess') : t('webhook.execFailed')}
                         </span>
-                        <span className="text-foreground-subtle font-medium">{t('webhook.exitCode', { defaultValue: 'Exit Code' })}: {testResult.exitCode ?? 'None'}</span>
+                        <span className="text-foreground-subtle font-medium">{t('webhook.exitCode', { defaultValue: 'Exit Code' })}: {testResult.exitCode ?? t('webhook.exitCodeNone', '无')}</span>
                         <span className="text-foreground-subtle font-medium">{t('webhook.duration', { defaultValue: '耗时' })}: {testResult.durationMs}ms</span>
                       </div>
                       {testResult.stdout && (
                         <div className="space-y-1">
-                          <span className="text-[11px] text-foreground-subtler block">{t('webhook.stdout', { defaultValue: 'Standard Output' })}:</span>
+                          <span className="text-ui-2xs text-foreground-subtler block">{t('webhook.stdout', { defaultValue: 'Standard Output' })}:</span>
                           <WebhookReadOnlyEditor
                             value={testResult.stdout}
                             language="shell"
@@ -1346,7 +1346,7 @@ export function WebhookScreen() {
                       )}
                       {testResult.stderr && (
                         <div className="space-y-1">
-                          <span className="text-[11px] text-destructive block">{t('webhook.stderr', { defaultValue: 'Standard Error' })}:</span>
+                          <span className="text-ui-2xs text-destructive block">{t('webhook.stderr', { defaultValue: 'Standard Error' })}:</span>
                           <WebhookReadOnlyEditor
                             value={testResult.stderr}
                             language="shell"
@@ -1439,7 +1439,7 @@ export function WebhookScreen() {
                       <div className="flex items-center gap-3 min-w-0">
                         <span
                           className={cn(
-                            'px-2 py-0.5 rounded text-[11px] font-bold border uppercase tracking-wider',
+                            'px-2 py-0.5 rounded text-ui-2xs font-bold border uppercase tracking-wider',
                             METHOD_COLORS[log.method] || METHOD_COLORS.ANY,
                           )}
                         >
@@ -1456,7 +1456,7 @@ export function WebhookScreen() {
                       <div className="flex items-center gap-4 shrink-0">
                         <span
                           className={cn(
-                            'px-2 py-0.5 rounded text-[11px] font-semibold tracking-wide',
+                            'px-2 py-0.5 rounded text-ui-2xs font-semibold tracking-wide',
                             log.matchStatus === 'MATCHED'
                               ? log.executionStatus === 'SUCCESS'
                                 ? 'bg-terminal-green/15 text-terminal-green'
@@ -1497,7 +1497,7 @@ export function WebhookScreen() {
                             <WebhookReadOnlyEditor
                               value={log.requestHeaders}
                               language="json"
-                              headerTitle="Headers"
+                              headerTitle={t('webhook.headerHeaders', '请求头')}
                               minHeight={44}
                               maxHeight={200}
                             />
@@ -1509,7 +1509,7 @@ export function WebhookScreen() {
                             <WebhookReadOnlyEditor
                               value={log.requestBody}
                               language="json"
-                              headerTitle="Payload"
+                              headerTitle={t('webhook.headerPayload', '请求体')}
                               minHeight={44}
                               maxHeight={220}
                             />

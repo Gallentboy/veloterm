@@ -225,12 +225,14 @@ impl OfficialOracle {
         // move 进后台闭包，随其收尾自然释放（call_timeout 兜底）
         let mut cursor_opt: Option<oracledb::Cursor> = cursor;
         loop {
-            if summary.rows_read >= max_rows {
-                // 与 Legacy 臂语义对齐：到达 max_rows 即标截断（不探余行）
-                summary.truncated = true;
-                break;
-            }
-            let cap = ROWS_PER_BATCH.min(max_rows - summary.rows_read);
+            // 已读满 max_rows 时再取 1 行只为判定截断（与 Legacy/MySQL/PG
+            // 语义对齐：恰好 max_rows 行不标截断）；多取的一行不展示
+            let probing = summary.rows_read >= max_rows;
+            let cap = if probing {
+                1
+            } else {
+                ROWS_PER_BATCH.min(max_rows - summary.rows_read)
+            };
             let cursor_in = cursor_opt.take();
             let batch = tokio::select! {
                 res = tokio::task::spawn_blocking(move || fetch_batch(cursor_in, cap)) => {
@@ -244,6 +246,10 @@ impl OfficialOracle {
             };
             let (cursor_back, rows, done) = batch;
             cursor_opt = cursor_back;
+            if probing {
+                summary.truncated = !rows.is_empty();
+                break;
+            }
             summary.rows_read += rows.len();
             if !rows.is_empty() {
                 on_rows(rows);

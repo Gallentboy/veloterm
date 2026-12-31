@@ -10,7 +10,9 @@
  * - `>`：光标前的开标签（非 void、非自闭合、注释/doctype 除外）→ 追加
  *   `</tag>`，光标保持在标签内容起始处（上游 `$0</tag>` 同位）；
  * - `/`（即键入 `</`）：扫描全文标签栈，最内层未闭合标签 → 补标签名与 `>`
- *   （下一个字符已是 `>` 时只补名，对齐上游 EndTagOpen 分支）；
+ *   （下一个字符已是 `>` 时只补名，对齐上游 EndTagOpen 分支）；光标所在处
+ *   已有对应闭合标签（如自动补全的 `<div>|</div>` 内键入 `</`）时不重复补全，
+ *   改为跳过已键入的 `</` 并把光标移到已有闭合标签之后（type-over）；
  * - `=`：开标签内的属性名后 → 插 `""` 并把光标置于引号内（上游
  *   attributeDefaultValue 缺省 doublequotes）。
  *
@@ -65,17 +67,13 @@ export function htmlTagCloseSuggestion(textBefore: string): string | null {
   return `</${tag}>`;
 }
 
-/**
- * `/` 触发（键入 `</`）：全文标签栈扫描，返回最内层未闭合标签的补全体。
- * 栈扫描忽略注释与不配对的闭标签（容错畸形文档）；下一个字符已是 `>`
- * 时只补名（对齐上游）。nextChar 为光标处现有字符（无则 ''）。
- */
-export function htmlEndTagSuggestion(
-  textBefore: string,
-  nextChar: string,
-): string | null {
-  if (!textBefore.endsWith('</')) return null;
-  const body = textBefore.slice(0, -2);
+function escapeRegExpLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 扫描 textBefore（可含结尾的 `</`），返回最内层未闭合标签名（小写） */
+function deepestOpenTag(textBefore: string): string | null {
+  const body = textBefore.endsWith('</') ? textBefore.slice(0, -2) : textBefore;
   // 剥注释（未闭合的注释尾部内容不参与标签配对）
   const cleaned = body.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
   const tagRe = /<(\/?)([a-zA-Z][\w:.-]*)([^>]*?)(\/?)>/g;
@@ -96,9 +94,52 @@ export function htmlEndTagSuggestion(
       }
     }
   }
-  const top = stack[stack.length - 1];
+  return stack[stack.length - 1] ?? null;
+}
+
+/**
+ * `/` 触发（键入 `</`）：全文标签栈扫描，返回最内层未闭合标签的补全体。
+ * 栈扫描忽略注释与不配对的闭标签（容错畸形文档）；下一个字符已是 `>`
+ * 时只补名（对齐上游）。nextChar 为光标处现有字符（无则 ''）；textAfter
+ * 为光标后剩余全文（可选，默认退化为 nextChar）——若光标处已有对应的
+ * 闭合标签（`</tag>` 或 `tag>` 形态，如自动补全的 `<div>|</div>` 内键入
+ * `</`），返回 null 不再重复补全。
+ */
+export function htmlEndTagSuggestion(
+  textBefore: string,
+  nextChar: string,
+  textAfter: string = nextChar,
+): string | null {
+  if (!textBefore.endsWith('</')) return null;
+  const top = deepestOpenTag(textBefore);
   if (!top) return null;
+  const closerRe = new RegExp(
+    `^\\s*(?:<\\s*\\/\\s*)?${escapeRegExpLiteral(top)}\\s*>`,
+    'i',
+  );
+  if (closerRe.test(textAfter)) return null;
   return nextChar === '>' ? top : `${top}>`;
+}
+
+/**
+ * 键入 `</` 且光标处已有对应闭合标签时的 type-over 跳过长度：
+ * 返回光标后已有闭合标签（含其前导空白）的字符数，无则 null。
+ * 宿主据此删除刚键入的 `</` 并把光标移到已有闭合标签之后
+ * （`<div>|</div>` 内键入 `</` → 仍是 `<div></div>`，光标在末尾）。
+ */
+export function htmlEndTagSkipLength(
+  textBefore: string,
+  textAfter: string,
+): number | null {
+  if (!textBefore.endsWith('</')) return null;
+  const top = deepestOpenTag(textBefore);
+  if (!top) return null;
+  const existingCloserRe = new RegExp(
+    `^\\s*<\\s*\\/\\s*${escapeRegExpLiteral(top)}\\s*>`,
+    'i',
+  );
+  const match = existingCloserRe.exec(textAfter);
+  return match ? match[0].length : null;
 }
 
 /**
@@ -161,7 +202,35 @@ export function attachHtmlAutoInsert(
       insert = htmlTagCloseSuggestion(textBefore);
       cursorBack = insert === null ? 0 : insert.length;
     } else if (lastChar === '/') {
-      insert = htmlEndTagSuggestion(textBefore, nextChar);
+      const textAfter = full.slice(offset);
+      // 光标处已有对应闭合标签（典型：自动补全的 `<div>|</div>` 内键入 `</`）：
+      // 删除刚键入的 `</` 并把光标移到已有闭合标签之后，避免产生重复闭标签
+      const skipLength = htmlEndTagSkipLength(textBefore, textAfter);
+      if (skipLength !== null && offset >= 2) {
+        const deleteStart = model.getPositionAt(offset - 2);
+        const deleteEnd = model.getPositionAt(offset);
+        applying = true;
+        try {
+          const applied = editor.executeEdits('veloterm-html-auto-insert', [
+            {
+              range: {
+                startLineNumber: deleteStart.lineNumber,
+                startColumn: deleteStart.column,
+                endLineNumber: deleteEnd.lineNumber,
+                endColumn: deleteEnd.column,
+              },
+              text: '',
+            },
+          ]);
+          if (applied) {
+            editor.setPosition(model.getPositionAt(offset - 2 + skipLength));
+          }
+        } finally {
+          applying = false;
+        }
+        return;
+      }
+      insert = htmlEndTagSuggestion(textBefore, nextChar, textAfter);
       cursorBack = 0; // `</tag>`：光标跟在补全体之后
     } else {
       insert = htmlAttrQuoteSuggestion(textBefore, nextChar);

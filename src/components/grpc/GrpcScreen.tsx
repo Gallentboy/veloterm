@@ -23,37 +23,37 @@ import {
 } from '@/services/grpcService';
 import { cn } from '@/lib/utils';
 
-/** 常见 gRPC 状态码的中文语义（键为去空格小写后的 code 名）。 */
-const GRPC_CODE_LABELS: Record<string, string> = {
-  internalerror: '服务端内部错误',
-  internal: '服务端内部错误',
-  permissiondenied: '权限不足',
-  unauthenticated: '未认证或凭据无效',
-  unimplemented: '服务端未实现该方法',
-  unavailable: '服务不可用（连接中断）',
-  deadlineexceeded: '调用超时',
-  notfound: '未找到目标资源',
-  invalidargument: '入参无效',
-  resourceexhausted: '资源耗尽或被限流',
-  failedprecondition: '前置条件不满足',
-  outofrange: '参数越界',
-  alreadyexists: '资源已存在',
-  aborted: '操作被中止',
-  dataloss: '数据损坏',
-  cancelled: '调用被取消',
-  unknownerror: '未知错误',
-  unknown: '未知错误',
+/** 常见 gRPC 状态码对应的 i18n 键（值为 `grpc.code.*` 下的键名，键为去空格小写后的 code 名）。 */
+const GRPC_CODE_KEYS: Record<string, string> = {
+  internalerror: 'internal',
+  internal: 'internal',
+  permissiondenied: 'permissiondenied',
+  unauthenticated: 'unauthenticated',
+  unimplemented: 'unimplemented',
+  unavailable: 'unavailable',
+  deadlineexceeded: 'deadlineexceeded',
+  notfound: 'notfound',
+  invalidargument: 'invalidargument',
+  resourceexhausted: 'resourceexhausted',
+  failedprecondition: 'failedprecondition',
+  outofrange: 'outofrange',
+  alreadyexists: 'alreadyexists',
+  aborted: 'aborted',
+  dataloss: 'dataloss',
+  cancelled: 'cancelled',
+  unknownerror: 'unknown',
+  unknown: 'unknown',
 };
 
-/** 拆解后端错误串：状态码 + 中文语义 + 详情正文；非 gRPC 状态错误整段作详情。 */
-function parseGrpcError(error: string): { code: string | null; label: string | null; detail: string } {
+/** 拆解后端错误串：状态码 + 语义键 + 详情正文；非 gRPC 状态错误整段作详情。 */
+function parseGrpcError(error: string): { code: string | null; labelKey: string | null; detail: string } {
   const match = error.match(/^gRPC 调用失败 \[(.+?)\]:\s*([\s\S]*)$/);
   if (!match) {
-    return { code: null, label: null, detail: error };
+    return { code: null, labelKey: null, detail: error };
   }
   const code = match[1] ?? null;
-  const label = code ? (GRPC_CODE_LABELS[code.replace(/\s+/g, '').toLowerCase()] ?? null) : null;
-  return { code, label, detail: match[2] ?? '' };
+  const labelKey = code ? (GRPC_CODE_KEYS[code.replace(/\s+/g, '').toLowerCase()] ?? null) : null;
+  return { code, labelKey, detail: match[2] ?? '' };
 }
 
 /** 会话 tab：seed 是建 tab 时携带的自动填充种子（ZK 节点的一键调用入口），
@@ -87,17 +87,20 @@ export function GrpcScreen() {
     setActiveKey(key);
   }, []);
 
-  const closeTab = useCallback((key: number) => {
-    setTabs((current) => {
-      const idx = current.findIndex((tab) => tab.key === key);
-      const next = current.filter((tab) => tab.key !== key);
+  const closeTab = useCallback(
+    (key: number) => {
+      const idx = tabs.findIndex((tab) => tab.key === key);
+      if (idx === -1) return;
+      const next = tabs.filter((tab) => tab.key !== key);
+      setTabs(next);
+      // setActiveKey 放在 setTabs 更新器之外（更新器必须保持纯函数，StrictMode 会双调用）
       if (key === activeKey) {
         const neighbor = next[Math.min(idx, next.length - 1)];
         setActiveKey(neighbor ? neighbor.key : 0);
       }
-      return next;
-    });
-  }, [activeKey]);
+    },
+    [activeKey, tabs],
+  );
 
   const commitRename = useCallback(() => {
     if (renamingKey == null) return;
@@ -740,7 +743,9 @@ function GrpcSessionView({ initialSeed }: { initialSeed?: GrpcCallSeed | null })
 
 /** 调用失败面板：大字标题 + 状态码徽标 + 中文语义 + 详情正文；不展示原始 Debug。 */
 function GrpcErrorPanel({ error, title }: { error: string; title: string }) {
-  const { code, label, detail } = parseGrpcError(error);
+  const { t } = useTranslation();
+  const { code, labelKey, detail } = parseGrpcError(error);
+  const label = labelKey ? t(`grpc.code.${labelKey}`) : null;
   return (
     <div className="flex shrink-0 flex-col gap-2 rounded-md border border-destructive/25 bg-destructive/10 px-4 py-3">
       <div className="flex items-center gap-2">

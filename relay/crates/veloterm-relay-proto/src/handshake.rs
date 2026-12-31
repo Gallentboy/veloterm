@@ -53,6 +53,8 @@ pub enum ClientHandshakeError {
     Rejected(Status),
     #[error("凭证不匹配（keyId/secret 与服务端不一致）或链路数据损坏")]
     AuthMismatch,
+    #[error("目标主机名过长（协议编码上限 255 字节）")]
+    TargetTooLong,
 }
 
 /// 一条客户端凭证条目。
@@ -224,7 +226,7 @@ where
                 Ok(n) => n as usize,
                 Err(_) => return Err(HandshakeError::AuthFailed),
             };
-            if host_len == 0 || host_len > 255 {
+            if host_len == 0 {
                 return Err(HandshakeError::Malformed);
             }
             let mut host = vec![0u8; host_len];
@@ -330,11 +332,18 @@ where
         let mut enc = EncryptedStream::new(io, &keys);
 
         // ③ 认证记录（密文）：flags | [target] | proof
-        enc.write_all(&[if target.is_some() { 0x01 } else { 0x00 }]).await?;
-        if let Some(t) = target {
-            enc.write_all(&[t.host.len() as u8]).await?;
-            enc.write_all(t.host.as_bytes()).await?;
-            enc.write_all(&t.port.to_be_bytes()).await?;
+        match target {
+            Some(t) => {
+                // 协议里主机名长度是单字节：超长必须报错，不能用 `as u8` 静默截断
+                // （否则发出截断的主机名，服务端解析错位、握手变成不可诊断的失败）
+                let host_len = u8::try_from(t.host.len())
+                    .map_err(|_| ClientHandshakeError::TargetTooLong)?;
+                enc.write_all(&[0x01]).await?;
+                enc.write_all(&[host_len]).await?;
+                enc.write_all(t.host.as_bytes()).await?;
+                enc.write_all(&t.port.to_be_bytes()).await?;
+            }
+            None => enc.write_all(&[0x00]).await?,
         }
         let proof = auth_proof(
             secret, key_id, &client_pub, &server_pub, &client_nonce, &server_nonce, target,
@@ -524,6 +533,25 @@ mod tests {
             Ok(_) => panic!("未知 key_id 应被拒"),
         };
         assert!(matches!(err, ClientHandshakeError::AuthMismatch));
+        let server_result = server.await.unwrap();
+        assert!(matches!(server_result.err(), Some(HandshakeError::AuthFailed)));
+    }
+
+    /// 主机名长度 >255 时客户端在发认证记录前就报协议错误，不静默截断
+    #[tokio::test]
+    async fn overlong_target_host_rejected() {
+        let (store, secret) = auth_store();
+        let (c, s) = duplex(64 * 1024);
+        let server = tokio::spawn(async move {
+            server_handshake(s, &store, &policy(), TEST_TIMEOUT).await
+        });
+        let long = TargetAddr { host: "a".repeat(256), port: 22 };
+        let err = match client_handshake(c, 9, &secret, Some(&long), TEST_TIMEOUT).await {
+            Err(e) => e,
+            Ok(_) => panic!("超长目标主机名应被拒"),
+        };
+        assert!(matches!(err, ClientHandshakeError::TargetTooLong));
+        // 服务端因客户端提前关闭连接而鉴权失败（不挂起）
         let server_result = server.await.unwrap();
         assert!(matches!(server_result.err(), Some(HandshakeError::AuthFailed)));
     }

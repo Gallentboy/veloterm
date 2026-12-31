@@ -11,11 +11,14 @@ use base64::Engine as _;
 use super::oracle_conn::OracleConn;
 use super::oracle_official::OfficialOracle;
 use super::{
-    DbConnectionRecord, DbEngine, RedisConn, RedisExtraOptions, SqliteEngine, dm_server_version, dm_valid_identifier,
-    redis_addr, redis_connect_error, redis_connection_info, redis_db_index,
-    odbc_extra_options, oracle_err, redis_extra_options, redis_node_list, redis_tls_certs, redis_value_string,
-    redis_version,
+    BlockingSlot, DbConnectionRecord, DbEngine, RedisConn, RedisExtraOptions, SqliteEngine,
+    dm_server_version, dm_valid_identifier, redis_addr, redis_connect_error, redis_connection_info,
+    redis_db_index, odbc_extra_options, oracle_err, redis_extra_options, redis_node_list,
+    redis_tls_certs, redis_value_string, redis_version,
 };
+
+/// 建连超时预算（同 MySQL/Redis/ODBC 的 12s 口径）
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// 建连并取服务端版本描述。OceanBase 按 mode 分双模式：MySQL 模式复用
 /// mysql_async 臂（engine 变体仍是 MySql），Oracle 模式固定走纯 Rust
@@ -67,7 +70,7 @@ pub(crate) async fn connect_odbc(record: &DbConnectionRecord) -> Result<(DbEngin
     .await
     .map_err(|_| "ODBC 连接超时（12s）：请检查目标库可达性与 DSN/驱动配置".to_string())?
     .map_err(|e| format!("ODBC 连接任务失败：{e}"))??;
-    Ok((DbEngine::Odbc(engine), version))
+    Ok((DbEngine::Odbc(BlockingSlot::new(engine)), version))
 }
 
 /// mysql_async 建连（mysql 与 OceanBase MySQL 模式共用：builder 构造 +
@@ -147,28 +150,35 @@ pub(crate) async fn connect_postgres(record: &DbConnectionRecord) -> Result<(DbE
     if let Some(db) = record.database.as_deref().filter(|s| !s.is_empty()) {
         config.dbname(db);
     }
-    let client = if record.ssl_mode == "disable" {
-        let (client, connection) = config
-            .connect(tokio_postgres::NoTls)
+    // 建连 + 版本探测整体 12s 预算（同 MySQL/Redis/ODBC）：无超时的话
+    // 不可达主机的 TCP 握手/认证可能挂很久，前端「测试连接」会一直转圈
+    let (client, version) = tokio::time::timeout(CONNECT_TIMEOUT, async {
+        let client = if record.ssl_mode == "disable" {
+            let (client, connection) = config
+                .connect(tokio_postgres::NoTls)
+                .await
+                .map_err(|e| format!("PostgreSQL 连接失败：{e}"))?;
+            tokio::spawn(spawn_pg_connection(connection));
+            client
+        } else {
+            let connector = pg_tls_connector(record.ssl_mode == "verify-full")?;
+            let (client, connection) = config
+                .connect(connector)
+                .await
+                .map_err(|e| format!("PostgreSQL 连接失败：{e}"))?;
+            tokio::spawn(spawn_pg_connection(connection));
+            client
+        };
+        let version = client
+            .query_one("SELECT version()", &[])
             .await
-            .map_err(|e| format!("PostgreSQL 连接失败：{e}"))?;
-        tokio::spawn(spawn_pg_connection(connection));
-        client
-    } else {
-        let connector = pg_tls_connector(record.ssl_mode == "verify-full")?;
-        let (client, connection) = config
-            .connect(connector)
-            .await
-            .map_err(|e| format!("PostgreSQL 连接失败：{e}"))?;
-        tokio::spawn(spawn_pg_connection(connection));
-        client
-    };
-    let version = client
-        .query_one("SELECT version()", &[])
-        .await
-        .ok()
-        .and_then(|row| row.try_get::<_, String>(0).ok())
-        .unwrap_or_else(|| "PostgreSQL".to_string());
+            .ok()
+            .and_then(|row| row.try_get::<_, String>(0).ok())
+            .unwrap_or_else(|| "PostgreSQL".to_string());
+        Ok::<_, String>((client, version))
+    })
+    .await
+    .map_err(|_| "PostgreSQL 连接超时（12s）".to_string())??;
     Ok((DbEngine::Postgres(client), version))
 }
 
@@ -219,10 +229,10 @@ pub(crate) async fn connect_oracle(record: &DbConnectionRecord) -> Result<(DbEng
     //    压到一次），成功换官方会话并写缓存；官方失败 warn 后保留自研
     //    会话（零风险降级，行为与单驱动时代完全一致）。
     if oracle_route_plan(oracle_route_cache_get(record.id), 0) == OracleRoutePlan::OfficialDirect
-        && let Ok(off) = OfficialOracle::connect(&host, record.port, service, username, password)
-            .await
+        && let Ok(off) =
+            official_connect_with_timeout(&host, record.port, service, username, password).await
     {
-        let mut conn = OracleConn::Official(off);
+        let mut conn = OracleConn::official(off);
         oracle_apply_initial_schema(&mut conn, initial_schema.as_deref()).await?;
         let version = conn.version_display();
         return Ok((DbEngine::Oracle(conn), version));
@@ -230,9 +240,10 @@ pub(crate) async fn connect_oracle(record: &DbConnectionRecord) -> Result<(DbEng
         log::warn!("[DB] Oracle 官方驱动连接失败（缓存路由），本轮降级自研驱动");
     }
 
-    let mut conn = OracleConn::Legacy(Box::new(
-        oracle_async::Conn::connect(opts)
+    let mut conn = OracleConn::legacy(Box::new(
+        tokio::time::timeout(CONNECT_TIMEOUT, oracle_async::Conn::connect(opts))
             .await
+            .map_err(|_| "Oracle 连接超时（12s）".to_string())?
             .map_err(|e| format!("Oracle 连接失败：{}", oracle_err(e)))?,
     ));
 
@@ -242,10 +253,10 @@ pub(crate) async fn connect_oracle(record: &DbConnectionRecord) -> Result<(DbEng
     let version = conn.version_display();
 
     if oracle_route_plan(None, conn.version_major()) == OracleRoutePlan::OfficialAfterProbe
-        && let Ok(off) = OfficialOracle::connect(&host, record.port, service, username, password)
-            .await
+        && let Ok(off) =
+            official_connect_with_timeout(&host, record.port, service, username, password).await
     {
-        let mut official = OracleConn::Official(off);
+        let mut official = OracleConn::official(off);
         // 探测连接上还没动过会话状态，直接丢弃；初始 schema 落到官方连接
         oracle_apply_initial_schema(&mut official, initial_schema.as_deref()).await?;
         oracle_route_cache_put(record.id, true);
@@ -257,6 +268,24 @@ pub(crate) async fn connect_oracle(record: &DbConnectionRecord) -> Result<(DbEng
 
     oracle_apply_initial_schema(&mut conn, initial_schema.as_deref()).await?;
     Ok((DbEngine::Oracle(conn), version))
+}
+
+/// 官方驱动建连（12s 超时预算，同 MySQL/PostgreSQL/Redis/ODBC）：超时与
+/// 驱动错误都返回 Err 交调用方降级到自研驱动（spawn_blocking 里的官方
+/// 建连任务收尾后随句柄释放，不影响下一轮）。
+async fn official_connect_with_timeout(
+    host: &str,
+    port: u16,
+    service: &str,
+    username: &str,
+    password: &str,
+) -> Result<OfficialOracle, String> {
+    tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        OfficialOracle::connect(host, port, service, username, password),
+    )
+    .await
+    .map_err(|_| "Oracle 官方驱动连接超时（12s）".to_string())?
 }
 
 /// 官方驱动的服务端版本下限（Oracle 官方文档：rust-oracledb 连接
@@ -651,10 +680,10 @@ pub(crate) async fn connect_sqlite(record: &DbConnectionRecord) -> Result<(DbEng
     .await
     .map_err(|e| format!("SQLite 连接任务失败：{e}"))??;
     Ok((
-        DbEngine::Sqlite(SqliteEngine {
+        DbEngine::Sqlite(BlockingSlot::new(SqliteEngine {
             conn,
             cancelled: Arc::new(AtomicBool::new(false)),
-        }),
+        })),
         version,
     ))
 }
@@ -789,7 +818,7 @@ pub(crate) async fn connect_dameng(record: &DbConnectionRecord) -> Result<(DbEng
     })
     .await
     .map_err(|e| format!("达梦连接任务失败：{e}"))??;
-    Ok((DbEngine::Dameng(client), version))
+    Ok((DbEngine::Dameng(BlockingSlot::new(client)), version))
 }
 
 /// 连接任务泛型 helper：不同 TLS 流类型（NoTlsStream / RustlsStream）经

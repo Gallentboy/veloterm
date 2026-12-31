@@ -415,7 +415,7 @@ export const ManualModal = memo(function ManualModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="manual-modal-title"
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-3 sm:p-5 animate-in fade-in duration-200 select-none"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-3 sm:p-5 animate-in fade-in duration-200 select-none"
       onClick={onClose}
     >
       <div
@@ -563,7 +563,7 @@ export const ManualModal = memo(function ManualModal({
                             <span className="truncate">{chapter.title}</span>
                           </div>
                           <div className="flex items-center gap-1">
-                            <span className="rounded-full bg-surface px-1.5 py-0.2 font-mono text-[10px] text-foreground-subtlest">
+                            <span className="rounded-full bg-surface px-1.5 py-0.2 font-mono text-ui-xs text-foreground-subtlest">
                               {chapter.sections.length}
                             </span>
                             {isExpanded ? (
@@ -595,7 +595,7 @@ export const ManualModal = memo(function ManualModal({
                                   {section.badge ? (
                                     <span
                                       className={cn(
-                                        'shrink-0 rounded px-1.5 py-0.2 font-mono text-[9px] uppercase tracking-wider',
+                                        'shrink-0 rounded px-1.5 py-0.2 font-mono text-ui-3xs uppercase tracking-wider',
                                         isSelected
                                           ? 'bg-primary/20 text-primary'
                                           : 'bg-surface text-foreground-subtlest',
@@ -654,7 +654,7 @@ export const ManualModal = memo(function ManualModal({
                     {currentItem.section.title}
                   </span>
                   {currentItem.section.badge ? (
-                    <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-primary uppercase">
+                    <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-ui-xs font-semibold text-primary uppercase">
                       {currentItem.section.badge}
                     </span>
                   ) : null}
@@ -688,7 +688,7 @@ export const ManualModal = memo(function ManualModal({
                     >
                       <ArrowLeft className="size-4 shrink-0 text-foreground-subtle transition-transform group-hover:-translate-x-0.5 group-hover:text-foreground" />
                       <div className="min-w-0">
-                        <div className="text-[11px] font-medium text-foreground-subtle">
+                        <div className="text-ui-2xs font-medium text-foreground-subtle">
                           {t('help.prevSection', '上一节')} (Alt+←)
                         </div>
                         <div className="truncate text-ui-sm font-semibold text-foreground">
@@ -707,7 +707,7 @@ export const ManualModal = memo(function ManualModal({
                       className="group flex flex-1 items-center justify-end gap-3 rounded-xl border border-border/70 bg-surface/40 p-3.5 text-right transition-colors hover:border-border hover:bg-hover"
                     >
                       <div className="min-w-0">
-                        <div className="text-[11px] font-medium text-foreground-subtle">
+                        <div className="text-ui-2xs font-medium text-foreground-subtle">
                           {t('help.nextSection', '下一节')} (Alt+→)
                         </div>
                         <div className="truncate text-ui-sm font-semibold text-foreground">

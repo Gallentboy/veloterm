@@ -16,7 +16,6 @@
 //!   会话关闭 → 宿主 drop 桥（入向通道关闭）+ 置取消位，引擎读循环即刻退出
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +25,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tauri::AppHandle;
 use tauri::Emitter;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use super::codec::{
@@ -474,13 +474,13 @@ impl Engine {
             self.check_cancel()?;
             let payload = self.recv_string("NAME", false).await?;
             let (file_name, local_name, file) = if self.directory {
-                self.create_dir_or_file(dir, &payload, &mut name_map)?
+                self.create_dir_or_file(dir, &payload, &mut name_map).await?
             } else {
                 safe_segment(&payload)?;
-                let local = get_new_name(dir, &payload, self.overwrite)?;
+                let overwrite = self.overwrite;
+                let local = get_new_name(dir, &payload, overwrite)?;
                 let full = dir.join(&local);
-                let file = std::fs::File::create(&full)
-                    .map_err(|e| EngineError::Io(format!("create {}: {e}", full.display())))?;
+                let file = create_download_file(&full, overwrite).await?;
                 (payload.clone(), local, Some(file))
             };
             if !saved.contains(&local_name) {
@@ -503,12 +503,12 @@ impl Engine {
     }
 
     /// 目录模式 NAME 载荷 → 本地建目录树/文件（含根名重命名的 path_id 一致性）
-    fn create_dir_or_file(
+    async fn create_dir_or_file(
         &mut self,
         dir: &Path,
         payload: &str,
         name_map: &mut HashMap<i64, String>,
-    ) -> Result<(String, String, Option<std::fs::File>), EngineError> {
+    ) -> Result<(String, String, Option<tokio::fs::File>), EngineError> {
         let sf: SourceFileJson = serde_json::from_str(payload)
             .map_err(|e| EngineError::Protocol(format!("bad NAME json: {e}")))?;
         if sf.path_name.is_empty() {
@@ -540,25 +540,27 @@ impl Engine {
             for seg in sf.path_name.get(1..sf.path_name.len() - 1).unwrap_or_default() {
                 p = p.join(seg);
             }
-            std::fs::create_dir_all(&p)
+            tokio::fs::create_dir_all(&p)
+                .await
                 .map_err(|e| EngineError::Io(format!("mkdir {}: {e}", p.display())))?;
             p.join(&file_name)
         } else {
             dir.join(&root)
         };
         if sf.is_dir {
-            std::fs::create_dir_all(&full)
+            tokio::fs::create_dir_all(&full)
+                .await
                 .map_err(|e| EngineError::Io(format!("mkdir {}: {e}", full.display())))?;
             return Ok((file_name, root, None));
         }
-        let file = std::fs::File::create(&full)
-            .map_err(|e| EngineError::Io(format!("create {}: {e}", full.display())))?;
+        let overwrite = self.overwrite;
+        let file = create_download_file(&full, overwrite).await?;
         Ok((file_name, root, Some(file)))
     }
 
     async fn recv_file_data(
         &mut self,
-        file: &mut std::fs::File,
+        file: &mut tokio::fs::File,
         size: u64,
     ) -> Result<[u8; 16], EngineError> {
         let mut step: u64 = 0;
@@ -568,6 +570,7 @@ impl Engine {
             let content = self.recv_check("DATA", false).await?;
             let data = decode_payload(&content).map_err(EngineError::Protocol)?;
             file.write_all(&data)
+                .await
                 .map_err(|e| EngineError::Io(format!("write file: {e}")))?;
             step += data.len() as u64;
             self.received_bytes += data.len() as u64;
@@ -631,7 +634,8 @@ impl Engine {
         mut cumulative: u64,
         total: u64,
     ) -> Result<u64, EngineError> {
-        let mut file = std::fs::File::open(&entry.abs)
+        let mut file = tokio::fs::File::open(&entry.abs)
+            .await
             .map_err(|e| EngineError::Io(format!("open {}: {e}", entry.abs.display())))?;
         let mut hasher = Md5Stream::new();
         let mut step: u64 = 0;
@@ -642,6 +646,7 @@ impl Engine {
             let want = chunk_size.min((entry.size - step) as usize);
             let n = file
                 .read(buf.get_mut(..want).unwrap_or(&mut []))
+                .await
                 .map_err(|e| EngineError::Io(format!("read file: {e}")))?;
             if n == 0 {
                 return Err(EngineError::Protocol(format!(
@@ -682,13 +687,32 @@ impl Engine {
 
 // ── 本地文件辅助 ──
 
-/// 路径段安全校验：拒绝穿越/分隔符/控制字符（接收侧加固，上游未做）
+/// 创建下载目标文件：overwrite=true 直接截断写；false 用 create_new 拒绝
+/// 覆盖任何已存在文件（get_new_name 防撞名，create_new 兜底消竞态）。
+async fn create_download_file(
+    full: &Path,
+    overwrite: bool,
+) -> Result<tokio::fs::File, EngineError> {
+    let result = if overwrite {
+        tokio::fs::File::create(full).await
+    } else {
+        tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(full)
+            .await
+    };
+    result.map_err(|e| EngineError::Io(format!("create {}: {e}", full.display())))
+}
+
+/// 路径段安全校验：拒绝穿越/分隔符/控制字符/盘符冒号（接收侧加固，上游未做）
 fn safe_segment(seg: &str) -> Result<(), EngineError> {
     if seg.is_empty()
         || seg == "."
         || seg == ".."
         || seg.contains('/')
         || seg.contains('\\')
+        || seg.contains(':')
         || seg.contains('\0')
         || seg.len() > 255
     {
@@ -951,7 +975,11 @@ async fn run_download(
         engine.send_action(false, trigger.win_server)?;
         return Err(EngineError::Cancelled);
     };
-    if !dir.is_dir() {
+    let is_dir = tokio::fs::metadata(&dir)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if !is_dir {
         return Err(EngineError::Io(format!(
             "not a directory: {}",
             dir.display()
@@ -985,7 +1013,11 @@ async fn run_upload(
         engine.send_action(false, trigger.win_server)?;
         return Err(EngineError::Cancelled);
     };
-    let entries = collect_upload_entries(&paths).map_err(EngineError::Io)?;
+    // 目录递归扫描是阻塞文件系统 IO，挪到 spawn_blocking 避免饿死运行时
+    let entries = tokio::task::spawn_blocking(move || collect_upload_entries(&paths))
+        .await
+        .map_err(|e| EngineError::Io(format!("collect upload entries join error: {e}")))?
+        .map_err(EngineError::Io)?;
     if entries.is_empty() {
         engine.send_action(false, trigger.win_server)?;
         return Err(EngineError::Cancelled);
@@ -1311,6 +1343,9 @@ mod tests {
         assert!(safe_segment("a/b").is_err());
         assert!(safe_segment("").is_err());
         assert!(safe_segment("..").is_err());
+        // Windows 盘符相对路径（C:foo）/ 冒号一律拒绝
+        assert!(safe_segment("C:foo").is_err());
+        assert!(safe_segment("c:\\x").is_err());
         assert!(safe_segment("正常文件.txt").is_ok());
     }
 

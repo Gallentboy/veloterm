@@ -14,6 +14,7 @@ import { setupMonacoEnvironment } from '@/editor/monacoEnvironment';
 import { initMonacoTheme, VELOTERM_MONACO_THEME } from '@/editor/monacoTheme';
 import { ensureExtendedLanguages } from '@/editor/languages';
 import { Button } from '@/components/ui/button';
+import { monacoFontSize } from '@/lib/uiFont';
 import { cn } from '@/lib/utils';
 
 export interface WebhookReadOnlyEditorProps {
@@ -74,7 +75,7 @@ export const WebhookReadOnlyEditor = memo(function WebhookReadOnlyEditor({
       automaticLayout: true,
       fontFamily: 'var(--font-mono)',
       fontLigatures: true,
-      fontSize: 12.5,
+      fontSize: monacoFontSize(1.5),
       lineHeight: 19,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
@@ -141,9 +142,9 @@ export const WebhookReadOnlyEditor = memo(function WebhookReadOnlyEditor({
   const getLanguageLabel = () => {
     if (headerTitle) return headerTitle;
     if (language === 'json') return 'JSON';
-    if (language === 'shell') return 'Shell Output';
-    if (language === 'batch') return 'Batch Output';
-    return 'Plain Text';
+    if (language === 'shell') return t('webhook.langShellOutput', 'Shell 输出');
+    if (language === 'batch') return t('webhook.langBatchOutput', 'Batch 输出');
+    return t('webhook.langPlainText', '纯文本');
   };
 
   const renderIcon = () => {
@@ -161,13 +162,13 @@ export const WebhookReadOnlyEditor = memo(function WebhookReadOnlyEditor({
       )}
     >
       {/* 顶部微型状态栏（语言说明 + 快捷复制） */}
-      <div className="flex h-6.5 shrink-0 items-center justify-between border-b border-border/50 bg-surface/50 px-2.5 text-[11px] text-foreground-subtle select-none">
+      <div className="flex h-6.5 shrink-0 items-center justify-between border-b border-border/50 bg-surface/50 px-2.5 text-ui-2xs text-foreground-subtle select-none">
         <div className="flex items-center gap-1.5">
           {renderIcon()}
-          <span className="font-mono font-medium text-foreground text-[10px]">
+          <span className="font-mono font-medium text-foreground text-ui-xs">
             {getLanguageLabel()}
           </span>
-          <span className="text-[10px] text-foreground-subtlest">
+          <span className="text-ui-xs text-foreground-subtlest">
             ({t('common.readOnly', { defaultValue: '只读' })})
           </span>
         </div>
@@ -178,7 +179,7 @@ export const WebhookReadOnlyEditor = memo(function WebhookReadOnlyEditor({
             variant="ghost"
             size="sm"
             onClick={handleCopy}
-            className="h-5 px-1.5 text-[10px] text-foreground-subtle hover:text-foreground"
+            className="h-5 px-1.5 text-ui-xs text-foreground-subtle hover:text-foreground"
           >
             {copied ? <Check className="size-2.5 text-terminal-green mr-1" /> : <Copy className="size-2.5 mr-1" />}
             <span>{copied ? t('common.copied', { defaultValue: '已复制' }) : t('common.copy', { defaultValue: '复制' })}</span>

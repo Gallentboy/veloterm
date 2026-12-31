@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -72,6 +73,21 @@ export function TerminalProvider({
   const [panelState, setPanelState] = useState<TerminalPanelState>(() =>
     readStoredTerminalPanelState(),
   );
+  // panelState 的同步镜像：createSession 等需要立即拿到新 id（不能等 React
+  // 批处理执行 updater，也不能在 updater 里做副作用——StrictMode 会双调用）
+  const panelStateRef = useRef(panelState);
+
+  const updatePanelState = useCallback(
+    (updater: (current: TerminalPanelState) => TerminalPanelState): TerminalPanelState => {
+      const next = updater(panelStateRef.current);
+      if (next !== panelStateRef.current) {
+        panelStateRef.current = next;
+        setPanelState(next);
+      }
+      return next;
+    },
+    [],
+  );
 
   const [layoutMode, setLayoutModeState] = useState<TerminalLayoutMode>(() => {
     const raw = getDbKv(LAYOUT_MODE_STORAGE_KEY);
@@ -80,6 +96,7 @@ export function TerminalProvider({
   const [maximizedSessionId, setMaximizedSessionId] = useState<number | null>(null);
   const [isBroadcastActive, setIsBroadcastActive] = useState<boolean>(false);
   const [broadcastTargets, setBroadcastTargets] = useState<number[]>([]);
+  const [terminalRegistryVersion, setTerminalRegistryVersion] = useState(0);
 
   const setLayoutMode = useCallback((mode: TerminalLayoutMode) => {
     setLayoutModeState(mode);
@@ -104,7 +121,7 @@ export function TerminalProvider({
 
   const toggleBroadcast = useCallback(() => {
     setIsBroadcastActive((prev) => !prev);
-    // 关闭控制条时清空联动目标，镜像立即停止（重新打开时由控制条初始化为全选）
+    // 关闭控制条时清空联动目标，镜像立即停止（重新打开时由下方 effect 初始化为全选）
     setBroadcastTargets([]);
   }, []);
 
@@ -112,109 +129,173 @@ export function TerminalProvider({
     persistTerminalPanelState(panelState);
   }, [panelState]);
 
-  // 联动集合同步给后端：ZMODEM 命中聚合（联动时多台同时 sz/rz 只弹一次对话框）
+  // 联动首次打开时默认全选当前终端：放在 Provider（跨 TerminalScreen 卸载/重挂存活），
+  // 避免控制条重挂载时 initializedRef 归零把用户手动勾选覆盖回全选
+  const broadcastWasActiveRef = useRef(false);
   useEffect(() => {
-    void invoke('terminal_set_broadcast_group', {
-      sessionIds: isBroadcastActive ? broadcastTargets : [],
-    }).catch(() => {
-      // 纯浏览器预览环境无后端：忽略
-    });
-  }, [isBroadcastActive, broadcastTargets]);
+    if (!isBroadcastActive) {
+      broadcastWasActiveRef.current = false;
+      return;
+    }
+    if (broadcastWasActiveRef.current) return;
+    broadcastWasActiveRef.current = true;
+    setBroadcastTargets((prev) => (prev.length > 0 ? prev : panelState.sessionIds));
+  }, [isBroadcastActive, panelState.sessionIds]);
+
+  // 订阅注册表变化：terminalId 异步就绪/会话释放后重新计算联动组映射
+  useEffect(() => terminalSessionRegistry.subscribe(() => setTerminalRegistryVersion((v) => v + 1)), []);
+
+  // 联动集合同步给后端：ZMODEM 命中聚合（联动时多台同时 sz/rz 只弹一次对话框）。
+  // 注意后端 ZmodemAggregator 按后端 terminalId 建表，必须把前端 sessionId 映射过去，
+  // 未就绪的会话过滤掉并等待 registry 事件触发重发；后端 set_group 只增不删，
+  // 集合收缩时先发空组整体清空再登记新集合。
+  const lastBroadcastIdsRef = useRef<number[]>([]);
+  const broadcastSyncedRef = useRef(false);
+  const broadcastSyncRef = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    const nextIds = isBroadcastActive
+      ? broadcastTargets
+          .map((sid) => terminalSessionRegistry.getTerminalId(sid))
+          .filter((id): id is number => typeof id === 'number')
+      : [];
+    broadcastSyncRef.current = broadcastSyncRef.current
+      .then(async () => {
+        const previous = lastBroadcastIdsRef.current;
+        const unchanged =
+          broadcastSyncedRef.current &&
+          previous.length === nextIds.length &&
+          previous.every((id, index) => id === nextIds[index]);
+        if (unchanged) return;
+        try {
+          const needsReset = previous.some((id) => !nextIds.includes(id));
+          if (needsReset) {
+            await invoke('terminal_set_broadcast_group', { sessionIds: [] });
+            if (nextIds.length === 0) {
+              lastBroadcastIdsRef.current = nextIds;
+              broadcastSyncedRef.current = true;
+              return;
+            }
+          }
+          await invoke('terminal_set_broadcast_group', { sessionIds: nextIds });
+          lastBroadcastIdsRef.current = nextIds;
+          broadcastSyncedRef.current = true;
+        } catch {
+          // 纯浏览器预览环境无后端：忽略
+        }
+      })
+      .catch(() => {});
+  }, [isBroadcastActive, broadcastTargets, terminalRegistryVersion]);
 
   const createSession = useCallback(
     (params?: { cwd?: string; hostId?: number; customTitle?: string }) => {
       let createdId = 0;
-      setPanelState((current) => {
+      updatePanelState((current) => {
         const { state, session } = addTerminalSession(current, params);
         createdId = session.id;
         return state;
       });
       return createdId;
     },
-    [],
+    [updatePanelState],
   );
 
-  const closeSession = useCallback((sessionId: number) => {
-    // 先释放 xterm 实例与底层 Channel 会话，再更新 Tab 列表
-    terminalSessionRegistry.release(sessionId);
-    setMaximizedSessionId((prev) => (prev === sessionId ? null : prev));
-    setResourceMonitorBySession((prev) => {
-      if (!(sessionId in prev)) return prev;
-      const { [sessionId]: _closed, ...rest } = prev;
-      return rest;
-    });
-    setPanelState((current) => {
-      const { state } = removeTerminalSession(current, sessionId);
-      return state;
-    });
-  }, []);
+  const closeSession = useCallback(
+    (sessionId: number) => {
+      // 先释放 xterm 实例与底层 Channel 会话，再更新 Tab 列表；关闭非重连，
+      // 不保留滚动缓冲快照（sessionId 不复用，快照无处消费）
+      terminalSessionRegistry.release(sessionId, { preserveSnapshot: false });
+      setMaximizedSessionId((prev) => (prev === sessionId ? null : prev));
+      setResourceMonitorBySession((prev) => {
+        if (!(sessionId in prev)) return prev;
+        const { [sessionId]: _closed, ...rest } = prev;
+        return rest;
+      });
+      updatePanelState((current) => removeTerminalSession(current, sessionId).state);
+    },
+    [updatePanelState],
+  );
 
-  const activateSession = useCallback((sessionId: number) => {
-    setPanelState((current) => {
-      if (!current.sessions[sessionId] || current.activeSessionId === sessionId) {
-        return current;
-      }
-      return {
-        ...current,
-        activeSessionId: sessionId,
-      };
-    });
-  }, []);
+  const activateSession = useCallback(
+    (sessionId: number) => {
+      updatePanelState((current) => {
+        if (!current.sessions[sessionId] || current.activeSessionId === sessionId) {
+          return current;
+        }
+        return {
+          ...current,
+          activeSessionId: sessionId,
+        };
+      });
+    },
+    [updatePanelState],
+  );
 
-  const updateShellLabel = useCallback((sessionId: number, shellLabel: string | null) => {
-    setPanelState((current) => {
-      const session = current.sessions[sessionId];
-      if (!session || session.shellLabel === shellLabel) {
-        return current;
-      }
-      return {
-        ...current,
-        sessions: {
-          ...current.sessions,
-          [sessionId]: {
-            ...session,
-            shellLabel,
+  const updateShellLabel = useCallback(
+    (sessionId: number, shellLabel: string | null) => {
+      updatePanelState((current) => {
+        const session = current.sessions[sessionId];
+        if (!session || session.shellLabel === shellLabel) {
+          return current;
+        }
+        return {
+          ...current,
+          sessions: {
+            ...current.sessions,
+            [sessionId]: {
+              ...session,
+              shellLabel,
+            },
           },
-        },
-      };
-    });
-  }, []);
+        };
+      });
+    },
+    [updatePanelState],
+  );
 
   // 双击 Tab 重命名：写入 customTitle（null 清除，回退 shellLabel / 默认名）
-  const renameSession = useCallback((sessionId: number, customTitle: string | null) => {
-    setPanelState((current) => {
-      const session = current.sessions[sessionId];
-      const nextTitle = customTitle ?? undefined;
-      if (!session || session.customTitle === nextTitle) {
-        return current;
-      }
-      return {
-        ...current,
-        sessions: {
-          ...current.sessions,
-          [sessionId]: {
-            ...session,
-            customTitle: nextTitle,
+  const renameSession = useCallback(
+    (sessionId: number, customTitle: string | null) => {
+      updatePanelState((current) => {
+        const session = current.sessions[sessionId];
+        const nextTitle = customTitle ?? undefined;
+        if (!session || session.customTitle === nextTitle) {
+          return current;
+        }
+        return {
+          ...current,
+          sessions: {
+            ...current.sessions,
+            [sessionId]: {
+              ...session,
+              customTitle: nextTitle,
+            },
           },
-        },
-      };
-    });
-  }, []);
+        };
+      });
+    },
+    [updatePanelState],
+  );
 
   const clearSession = useCallback((sessionId: number) => {
     terminalSessionRegistry.clear(sessionId);
   }, []);
 
-  const markDisconnected = useCallback((sessionId: number, reason: string) => {
-    setPanelState((current) => markSessionDisconnected(current, sessionId, reason));
-  }, []);
+  const markDisconnected = useCallback(
+    (sessionId: number, reason: string) => {
+      updatePanelState((current) => markSessionDisconnected(current, sessionId, reason));
+    },
+    [updatePanelState],
+  );
 
-  // 重连 = 释放旧 xterm 实例与后端会话（release 内部已处理 transport.dispose），
+  // 重连 = 释放旧 xterm 实例与后端会话（保留滚动缓冲快照供新实例恢复），
   // 再将状态置回 active 并 bump reconnectNonce，强制 TerminalSession remount 走全新创建路径
-  const reconnectSession = useCallback((sessionId: number) => {
-    terminalSessionRegistry.release(sessionId);
-    setPanelState((current) => markSessionReconnecting(current, sessionId));
-  }, []);
+  const reconnectSession = useCallback(
+    (sessionId: number) => {
+      terminalSessionRegistry.release(sessionId, { preserveSnapshot: true });
+      updatePanelState((current) => markSessionReconnecting(current, sessionId));
+    },
+    [updatePanelState],
+  );
 
   const sessions = useMemo(
     () =>

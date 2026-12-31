@@ -258,7 +258,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
       hosts.map((h) => ({
         value: String(h.id),
         label: h.name,
-        subLabel: `${h.username}@${h.host}:${h.port}`,
+        description: `${h.username}@${h.host}:${h.port}`,
       })),
     [hosts],
   );
@@ -850,11 +850,11 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto p-2">
                   <table className="w-full text-left font-mono text-ui-xs">
-                    <thead className="text-[11px] text-foreground-subtlest">
+                    <thead className="text-ui-2xs text-foreground-subtlest">
                       <tr>
-                        <th className="pb-1.5 pr-2">Proto</th>
-                        <th className="pb-1.5 pr-2">Local</th>
-                        <th className="pb-1.5 pr-2">PID / Process</th>
+                        <th className="pb-1.5 pr-2">{t('serverOps.colProto', '协议')}</th>
+                        <th className="pb-1.5 pr-2">{t('serverOps.colLocal', '本地地址')}</th>
+                        <th className="pb-1.5 pr-2">{t('serverOps.colPidProcess', 'PID / 进程')}</th>
                         <th className="pb-1.5 text-right">{t('serverOps.action')}</th>
                       </tr>
                     </thead>
@@ -906,12 +906,12 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto p-2">
                   <table className="w-full text-left font-mono text-ui-xs">
-                    <thead className="text-[11px] text-foreground-subtlest">
+                    <thead className="text-ui-2xs text-foreground-subtlest">
                       <tr>
                         <th className="pb-1.5 pr-2">PID</th>
                         <th className="pb-1.5 pr-2">CPU%</th>
                         <th className="pb-1.5 pr-2">MEM%</th>
-                        <th className="pb-1.5 pr-2">Command</th>
+                        <th className="pb-1.5 pr-2">{t('serverOps.colCommand', '命令')}</th>
                         <th className="pb-1.5 text-right">{t('serverOps.action')}</th>
                       </tr>
                     </thead>
@@ -955,11 +955,11 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
                 <div className="min-h-0 flex-1 overflow-auto p-2">
                   <table className="w-full text-left text-ui-xs">
-                    <thead className="text-[11px] text-foreground-subtlest">
+                    <thead className="text-ui-2xs text-foreground-subtlest">
                       <tr>
-                        <th className="pb-1.5 pr-2">Unit</th>
-                        <th className="pb-1.5 pr-2">State</th>
-                        <th className="pb-1.5 pr-2">Description</th>
+                        <th className="pb-1.5 pr-2">{t('serverOps.colUnit', '单元')}</th>
+                        <th className="pb-1.5 pr-2">{t('serverOps.colState', '状态')}</th>
+                        <th className="pb-1.5 pr-2">{t('serverOps.colDescription', '描述')}</th>
                         <th className="pb-1.5 text-right">{t('serverOps.action')}</th>
                       </tr>
                     </thead>
@@ -970,7 +970,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           <td className="py-1.5 pr-2">
                             <span
                               className={cn(
-                                'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                                'rounded px-1.5 py-0.5 text-ui-xs font-medium',
                                 u.active === 'active'
                                   ? 'bg-terminal-green/15 text-terminal-green'
                                   : u.active === 'failed'
@@ -986,7 +986,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           </td>
                           <td className="py-1.5 text-right">
                             <div className="inline-flex items-center gap-0.5">
-                              <ControlHintTooltip title="Start" side="top">
+                              <ControlHintTooltip title={t('serverOps.systemdStart', '启动')} side="top">
                                 <Button
                                   type="button"
                                   size="icon-xs"
@@ -997,7 +997,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                                   <Play className="size-3" />
                                 </Button>
                               </ControlHintTooltip>
-                              <ControlHintTooltip title="Restart" side="top">
+                              <ControlHintTooltip title={t('serverOps.systemdRestart', '重启')} side="top">
                                 <Button
                                   type="button"
                                   size="icon-xs"
@@ -1008,7 +1008,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                                   <RotateCw className="size-3" />
                                 </Button>
                               </ControlHintTooltip>
-                              <ControlHintTooltip title="Stop" side="top">
+                              <ControlHintTooltip title={t('serverOps.systemdStop', '停止')} side="top">
                                 <Button
                                   type="button"
                                   size="icon-xs"
@@ -1066,7 +1066,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                       </Button>
                     </div>
                   </div>
-                  <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                  <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-ui-2xs leading-relaxed text-foreground-subtle whitespace-pre-wrap">
                     {journalText}
                   </pre>
                 </div>
@@ -1102,7 +1102,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           >
                             <td className="px-3 py-1.5">
                               <div className="font-mono font-medium text-foreground">{c.name}</div>
-                              <div className="font-mono text-[10px] text-foreground-subtlest">
+                              <div className="font-mono text-ui-xs text-foreground-subtlest">
                                 {c.runtime} · {c.id}
                               </div>
                             </td>
@@ -1112,7 +1112,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                             <td className="px-3 py-1.5">
                               <span
                                 className={cn(
-                                  'inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold',
+                                  'inline-block rounded px-1.5 py-0.5 text-ui-xs font-semibold',
                                   c.state === 'running'
                                     ? 'bg-terminal-green/15 text-terminal-green'
                                     : 'bg-surface text-foreground-subtlest',
@@ -1120,17 +1120,17 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                               >
                                 {c.state}
                               </span>
-                              <div className="mt-0.5 max-w-[140px] truncate text-[10px] text-foreground-subtlest">
+                              <div className="mt-0.5 max-w-[140px] truncate text-ui-xs text-foreground-subtlest">
                                 {c.status}
                               </div>
                             </td>
-                            <td className="px-3 py-1.5 font-mono text-[11px] text-foreground-subtle">
+                            <td className="px-3 py-1.5 font-mono text-ui-2xs text-foreground-subtle">
                               <div>CPU {c.cpuPercent}</div>
-                              <div className="text-[10px] text-foreground-subtlest">
+                              <div className="text-ui-xs text-foreground-subtlest">
                                 {c.memPercent} ({c.memUsage})
                               </div>
                             </td>
-                            <td className="max-w-[160px] truncate px-3 py-1.5 font-mono text-[11px] text-foreground-subtlest">
+                            <td className="max-w-[160px] truncate px-3 py-1.5 font-mono text-ui-2xs text-foreground-subtlest">
                               {c.ports || '-'}
                             </td>
                             <td className="px-3 py-1.5 text-right">
@@ -1233,7 +1233,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                       </Button>
                     </div>
                   </div>
-                  <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                  <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-ui-2xs leading-relaxed text-foreground-subtle whitespace-pre-wrap">
                     {dockerLogsText}
                   </pre>
                 </div>
@@ -1249,12 +1249,12 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                   </span>
                   {nginxOverview ? (
                     <span
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold',
+                      className={`${cn(
+                        'inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold',
                         nginxOverview.configTestOk
                           ? 'bg-terminal-green/15 text-terminal-green'
                           : 'bg-terminal-red/15 text-terminal-red',
-                      )}
+                      )} text-ui-2xs`}
                     >
                       {nginxOverview.configTestOk ? (
                         <CheckCircle2 className="size-3" />
@@ -1303,8 +1303,11 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                       : 'border-terminal-red/30 bg-terminal-red/10 text-terminal-red',
                   )}
                 >
-                  <pre className="min-w-0 flex-1 font-mono text-[11px] whitespace-pre-wrap">
-                    {nginxFeedback.output || (nginxFeedback.ok ? 'OK' : 'Failed')}
+                  <pre className="min-w-0 flex-1 font-mono text-ui-2xs whitespace-pre-wrap">
+                    {nginxFeedback.output ||
+                      (nginxFeedback.ok
+                        ? t('serverOps.nginxOk', '成功')
+                        : t('serverOps.nginxFailed', '失败'))}
                   </pre>
                   <button
                     type="button"
@@ -1338,13 +1341,13 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                               {(srv.serverNames.length > 0 ? srv.serverNames : ['_']).map((name) => (
                                 <span
                                   key={name}
-                                  className="rounded bg-terminal-blue/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-terminal-blue"
+                                  className="rounded bg-terminal-blue/15 px-2 py-0.5 font-mono text-ui-2xs font-semibold text-terminal-blue"
                                 >
                                   {name}
                                 </span>
                               ))}
                               {srv.ssl ? (
-                                <span className="inline-flex items-center gap-1 rounded bg-terminal-green/15 px-1.5 py-0.5 text-[10px] font-semibold text-terminal-green">
+                                <span className="inline-flex items-center gap-1 rounded bg-terminal-green/15 px-1.5 py-0.5 text-ui-xs font-semibold text-terminal-green">
                                   <Shield className="size-3" />
                                   HTTPS
                                 </span>
@@ -1356,7 +1359,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                               size="xs"
                               variant="ghost"
                               onClick={() => void handleNginxOpenFile(srv.sourceFile)}
-                              className="h-6 gap-1 px-2 text-[11px] text-foreground-subtle"
+                              className="h-6 gap-1 px-2 text-ui-2xs text-foreground-subtle"
                             >
                               <FileCode2 className="size-3 text-terminal-blue" />
                               <span className="max-w-[220px] truncate font-mono">
@@ -1365,7 +1368,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                             </Button>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-foreground-subtle">
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-ui-2xs text-foreground-subtle">
                             <span className="text-foreground-subtlest">listen:</span>
                             {(srv.listens.length > 0 ? srv.listens : ['80']).map((l, i) => (
                               <span key={i} className="rounded bg-surface px-1.5 py-0.5">
@@ -1375,7 +1378,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           </div>
 
                           {srv.locations.length > 0 ? (
-                            <div className="flex flex-col gap-1 border-t border-border/40 pt-2 font-mono text-[11px]">
+                            <div className="flex flex-col gap-1 border-t border-border/40 pt-2 font-mono text-ui-2xs">
                               {srv.locations.map((loc, lidx) => (
                                 <div
                                   key={`${loc.path}-${lidx}`}
@@ -1418,12 +1421,12 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                             <button
                               type="button"
                               onClick={() => void handleNginxOpenFile(up.sourceFile)}
-                              className="max-w-[180px] truncate font-mono text-[10px] text-foreground-subtlest hover:text-foreground"
+                              className="max-w-[180px] truncate font-mono text-ui-xs text-foreground-subtlest hover:text-foreground"
                             >
                               {up.sourceFile}
                             </button>
                           </div>
-                          <div className="flex flex-col gap-1 font-mono text-[11px]">
+                          <div className="flex flex-col gap-1 font-mono text-ui-2xs">
                             {up.servers.map((node, nidx) => (
                               <div
                                 key={`${node.addr}-${nidx}`}
@@ -1431,7 +1434,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                               >
                                 <span className="text-foreground">{node.addr}</span>
                                 {node.params ? (
-                                  <span className="text-[10px] text-foreground-subtlest">
+                                  <span className="text-ui-xs text-foreground-subtlest">
                                     {node.params}
                                   </span>
                                 ) : null}
@@ -1455,12 +1458,12 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                             key={filePath}
                             type="button"
                             onClick={() => void handleNginxOpenFile(filePath)}
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors',
+                            className={`${cn(
+                              'inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono transition-colors',
                               nginxEditingPath === filePath
                                 ? 'border-terminal-blue bg-terminal-blue/15 text-terminal-blue'
                                 : 'border-border/70 bg-surface/40 text-foreground-subtle hover:bg-hover hover:text-foreground',
-                            )}
+                            )} text-ui-2xs`}
                           >
                             <FileCode2 className="size-3" />
                             <span>{filePath}</span>
@@ -1509,7 +1512,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                         value={nginxEditingContent}
                         onChange={(e) => setNginxEditingContent(e.target.value)}
                         spellCheck={false}
-                        className="min-h-0 flex-1 resize-none bg-background p-3 font-mono text-[11.5px] leading-relaxed text-foreground outline-none"
+                        className="min-h-0 flex-1 resize-none bg-background p-3 font-mono text-ui-2xs leading-relaxed text-foreground outline-none"
                       />
                     )}
                   </div>
@@ -1540,7 +1543,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           )}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="rounded bg-terminal-blue/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-terminal-blue">
+                            <span className="rounded bg-terminal-blue/15 px-1.5 py-0.5 font-mono text-ui-2xs font-semibold text-terminal-blue">
                               PID {proc.pid}
                             </span>
                             <div className="flex items-center gap-1">
@@ -1568,7 +1571,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                             {proc.mainClass}
                           </div>
                           {proc.args ? (
-                            <div className="line-clamp-2 font-mono text-[10.5px] text-foreground-subtlest">
+                            <div className="line-clamp-2 font-mono text-ui-xs text-foreground-subtlest">
                               {proc.args}
                             </div>
                           ) : null}
@@ -1615,7 +1618,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                             key={card.label}
                             className="flex flex-col gap-0.5 rounded-lg border border-border/60 bg-background/70 px-2.5 py-1.5"
                           >
-                            <span className="text-[10.5px] text-foreground-subtlest">
+                            <span className="text-ui-xs text-foreground-subtlest">
                               {card.label}
                             </span>
                             <span className="font-mono text-ui-xs font-semibold text-foreground">
@@ -1651,7 +1654,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           </button>
                         ))}
                       </div>
-                      <span className="font-mono text-[11px] text-foreground-subtlest">
+                      <span className="font-mono text-ui-2xs text-foreground-subtlest">
                         PID {jvmReport.pid}
                       </span>
                     </div>
@@ -1671,7 +1674,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-ui-xs">
                                   <div className="flex items-center gap-2 font-mono">
-                                    <span className="rounded bg-terminal-red/15 px-1.5 py-0.5 text-[11px] font-semibold text-terminal-red">
+                                    <span className="rounded bg-terminal-red/15 px-1.5 py-0.5 text-ui-2xs font-semibold text-terminal-red">
                                       CPU {th.cpuPercent}%
                                     </span>
                                     <span className="text-terminal-blue">
@@ -1681,11 +1684,11 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                                       {th.threadName}
                                     </span>
                                   </div>
-                                  <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-foreground-subtle">
+                                  <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle">
                                     {th.state}
                                   </span>
                                 </div>
-                                <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre">
+                                <pre className="overflow-x-auto font-mono text-ui-2xs leading-relaxed text-foreground-subtle whitespace-pre">
                                   {th.stackPreview}
                                 </pre>
                               </div>
@@ -1693,11 +1696,11 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           </div>
                         )
                       ) : jvmSubTab === 'jstack' ? (
-                        <pre className="font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                        <pre className="font-mono text-ui-2xs leading-relaxed text-foreground-subtle whitespace-pre-wrap">
                           {jvmReport.jstackFull || '-'}
                         </pre>
                       ) : (
-                        <pre className="font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                        <pre className="font-mono text-ui-2xs leading-relaxed text-foreground-subtle whitespace-pre-wrap">
                           {jvmReport.jmapHistoTop || t('serverOps.jvmHistoHint')}
                         </pre>
                       )}
@@ -1752,9 +1755,9 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                 </div>
 
                 {cronPreviewError ? (
-                  <div className="text-[11px] text-terminal-red">{cronPreviewError}</div>
+                  <div className="text-ui-2xs text-terminal-red">{cronPreviewError}</div>
                 ) : cronPreview ? (
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 text-ui-2xs">
                     <span className="rounded bg-terminal-blue/15 px-2 py-0.5 font-semibold text-terminal-blue">
                       {cronPreview.description}
                     </span>
@@ -1793,7 +1796,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={cn(
-                                'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+                                'rounded px-1.5 py-0.5 text-ui-xs font-semibold uppercase',
                                 entry.enabled
                                   ? 'bg-terminal-green/15 text-terminal-green'
                                   : 'bg-surface text-foreground-subtlest',
@@ -1801,13 +1804,13 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                             >
                               {entry.enabled ? t('serverOps.cronEnabled') : t('serverOps.cronDisabled')}
                             </span>
-                            <span className="rounded bg-terminal-blue/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-terminal-blue">
+                            <span className="rounded bg-terminal-blue/15 px-2 py-0.5 font-mono text-ui-2xs font-semibold text-terminal-blue">
                               {entry.schedule}
                             </span>
                             <span className="text-ui-xs font-medium text-foreground">
                               {entry.description}
                             </span>
-                            <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtlest">
+                            <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtlest">
                               {entry.source}
                               {entry.user ? ` (${entry.user})` : ''}
                             </span>
@@ -1864,12 +1867,12 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                           ) : null}
                         </div>
 
-                        <div className="rounded bg-surface/70 px-2.5 py-1.5 font-mono text-[11px] break-all text-foreground">
+                        <div className="rounded bg-surface/70 px-2.5 py-1.5 font-mono text-ui-2xs break-all text-foreground">
                           {entry.command}
                         </div>
 
                         {entry.nextRunsMs.length > 0 ? (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-foreground-subtlest">
+                          <div className="flex flex-wrap items-center gap-1.5 text-ui-xs text-foreground-subtlest">
                             <span>{t('serverOps.cronNext5')}:</span>
                             {entry.nextRunsMs.map((ms, idx) => (
                               <span key={idx} className="rounded bg-surface px-1.5 py-0.5 font-mono">
@@ -1915,7 +1918,7 @@ export const ServerOpsScreen = memo(function ServerOpsScreen() {
                         style={{ width: `${Math.min(100, m.usePercent)}%` }}
                       />
                     </div>
-                    <div className="flex items-center justify-between font-mono text-[11px] text-foreground-subtle">
+                    <div className="flex items-center justify-between font-mono text-ui-2xs text-foreground-subtle">
                       <span>
                         {m.used} / {m.size} (Avail {m.avail})
                       </span>

@@ -124,7 +124,10 @@ pub enum SshHostKeyVerificationMode {
     AutoAccept,
     /// 忽略主机公钥校验
     Ignore,
-    /// 未知主机交由上层交互确认
+    /// 历史取值：未知主机交由上层交互确认。当前无交互确认 UI（前端已不
+    /// 暴露该档、db 序列化归为 auto_accept），实现上视同 AutoAccept——
+    /// 首次连接信任并记录（TOFU），后续公钥不匹配仍拒绝；终端与无头建连
+    /// 的决策表保持一致。
     Prompt,
     /// 未知主机直接拒绝
     AutoReject,

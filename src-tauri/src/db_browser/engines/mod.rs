@@ -62,7 +62,7 @@ use crate::db::DbConnectionRecord;
 pub mod oracle_conn;
 /// 官方 oracledb 驱动桥接（12c+ 路径，spawn_blocking + 批量行流）。
 pub mod oracle_official;
-use oracle_conn::OracleConn;
+use oracle_conn::{OracleConn, OracleDriver};
 
 /// Redis 引擎专属实现（拓扑/命令/键检视/分词），从本文件拆出。
 ///
@@ -425,6 +425,107 @@ unsafe extern "C" fn sqlite_progress_trampoline(
     }
 }
 
+/// 同步引擎（SQLite / 达梦 / ODBC）的连接工作槽。
+///
+/// 每次操作把连接移入 spawn_blocking 闭包执行，闭包收尾时把连接放回槽并
+/// 唤醒等待者。关键收益：外层 `tokio::time::timeout` 丢弃 future 时，阻塞
+/// 任务仍持有连接、完成（或被取消标志中断）后归还——后续查询等归还后继续，
+/// 不会永久落到 `Closed`。
+pub struct BlockingSlot<T> {
+    inner: Arc<std::sync::Mutex<Option<T>>>,
+    ready: Arc<tokio::sync::Notify>,
+}
+
+/// 阻塞任务内的归还守卫：正常返回或 panic 展开都会把连接放回槽并唤醒。
+struct SlotRestoreGuard<T> {
+    value: Option<T>,
+    slot: Arc<std::sync::Mutex<Option<T>>>,
+    ready: Arc<tokio::sync::Notify>,
+}
+
+impl<T> Drop for SlotRestoreGuard<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.value.take()
+            && let Ok(mut guard) = self.slot.lock()
+        {
+            *guard = Some(value);
+        }
+        self.ready.notify_one();
+    }
+}
+
+impl<T: Send + 'static> BlockingSlot<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(Some(value))),
+            ready: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    /// 等待上一阻塞任务归还连接（不取走）。用于会话层在复位取消标志前，
+    /// 确保超时遗留的孤儿任务仍能看到旧标志而被中断。
+    async fn wait_idle(&self) {
+        loop {
+            if self
+                .inner
+                .lock()
+                .ok()
+                .is_some_and(|guard| guard.is_some())
+            {
+                return;
+            }
+            self.ready.notified().await;
+        }
+    }
+
+    /// 等待并取走连接（若上一阻塞任务还在收尾，等它归还）。
+    async fn take_value(&self) -> T {
+        loop {
+            if let Some(value) = self.inner.lock().ok().and_then(|mut guard| guard.take()) {
+                return value;
+            }
+            // 生产者放回后 notify_one（无等待者时存 permit，不丢唤醒）
+            self.ready.notified().await;
+        }
+    }
+
+    /// 在阻塞线程执行 f（闭包拿 `&mut T`），完成后把连接放回槽。
+    /// future 被外层丢弃（超时取消）时闭包仍会跑完并归还连接。
+    async fn run<R, F>(&self, f: F) -> Result<Result<R, String>, tokio::task::JoinError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut T) -> Result<R, String> + Send + 'static,
+    {
+        let value = self.take_value().await;
+        let slot = Arc::clone(&self.inner);
+        let ready = Arc::clone(&self.ready);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = SlotRestoreGuard {
+                value: Some(value),
+                slot,
+                ready,
+            };
+            match guard.value.as_mut() {
+                Some(value) => f(value),
+                None => Err("连接槽异常".to_string()),
+            }
+        })
+        .await
+    }
+
+    /// 同步访问槽内连接（bind_cancel_flag 这类建连后立即调用的场景）。
+    fn with_value_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let mut guard = self.inner.lock().ok()?;
+        guard.as_mut().map(f)
+    }
+
+    /// 取出当前持有值（close 路径用；阻塞任务仍持有时返回 None，任务收尾
+    /// 归还后随 Arc 释放自动 drop）。
+    fn into_inner(self) -> Option<T> {
+        self.inner.lock().ok().and_then(|mut guard| guard.take())
+    }
+}
+
 /// 引擎实例：一会话一连接（单查询工作台模型，不做池）。Closed 为优雅关闭后的占位。
 /// Oracle 走 oracle_async（纯 Rust 异步，各臂直接 await）；SQLite /
 /// 达梦为同步驱动（rusqlite / dm-pure 无 async），持有连接分别经
@@ -444,10 +545,10 @@ pub enum DbEngine {
         /// sentinel 解析出 master 后按单机连接，该标记恒 false
         cluster: bool,
     },
-    Sqlite(SqliteEngine),
-    Dameng(dm_pure::DmClient),
+    Sqlite(BlockingSlot<SqliteEngine>),
+    Dameng(BlockingSlot<dm_pure::DmClient>),
     /// 通用 ODBC（运行时 dlopen，见 odbc_engine.rs 模块头）
-    Odbc(OdbcEngine),
+    Odbc(BlockingSlot<OdbcEngine>),
     Closed,
 }
 
@@ -466,26 +567,73 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
         let taken = std::mem::replace(self, DbEngine::Closed);
         if let DbEngine::MySql(conn) = taken {
             let _ = conn.disconnect().await;
-        } else if let DbEngine::Dameng(mut client) = taken {
-            // dm-pure 的 close 只是丢弃 socket（无网络往返），同步调用即可
-            client.close();
-        } else if let DbEngine::Odbc(engine) = taken {
-            // OdbcDbc 的 Drop 兜底断开释放（含 close 后置空防双释放），此处
-            // 显式 drop 触发同步断开
-            drop(engine);
+        } else if let DbEngine::Dameng(slot) = taken {
+            // dm-pure 的 close 只是丢弃 socket（无网络往返），同步调用即可；
+            // 阻塞任务仍持有时（超时未收尾）随任务归还后 Drop
+            if let Some(mut client) = slot.into_inner() {
+                client.close();
+            }
+        } else if let DbEngine::Odbc(slot) = taken {
+            // OdbcDbc 的 Drop 兜底断开释放（含 close 后置空防双释放）；
+            // slot 内持有连接时随 drop 触发断开（阻塞任务仍持有时由任务
+            // 收尾归还后 drop 触发）
+            drop(slot);
         }
         // SQLite：rusqlite::Connection 的 Drop 即 sqlite3_close（文件句柄与加密
-        // codec 一并释放），无需显式动作
+        // codec 一并释放），无需显式动作（slot 形式同为 Drop 释放）
     }
 
     /// 绑定会话取消标志（SQLite：progress handler 轮询；ODBC：读取循环逐行
     /// 轮询——两者同为阻塞线程内的协作取消；其它引擎空操作）。
     pub fn bind_cancel_flag(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-        if let DbEngine::Sqlite(engine) = self {
-            engine.bind_cancel(flag);
-        } else if let DbEngine::Odbc(engine) = self {
-            engine.bind_cancel(flag);
+        if let DbEngine::Sqlite(slot) = self {
+            let _ = slot.with_value_mut(|engine| engine.bind_cancel(flag));
+        } else if let DbEngine::Odbc(slot) = self {
+            let _ = slot.with_value_mut(|engine| engine.bind_cancel(flag));
         }
+    }
+
+    /// 是否需要执行层懒开显式事务（auto_commit=false 时由会话层在首条
+    /// 业务语句前补 BEGIN）：PG/SQLite 的 BEGIN 是 SQL 语句、连接没有
+    /// 服务端 autocommit 开关；MySQL/达梦/ODBC 由 set_auto_commit 切换；
+    /// Oracle 无显式 BEGIN 语义。
+    pub fn supports_lazy_transaction(&self) -> bool {
+        matches!(self, DbEngine::Postgres(_) | DbEngine::Sqlite(_))
+    }
+
+    /// 等待同步引擎的阻塞任务空闲（超时丢 future 后阻塞任务仍在收尾时）。
+    /// 非阻塞引擎无操作。调用方须持有会话执行锁（单连接串行语义）。
+    pub async fn wait_blocking_idle(&self) {
+        match self {
+            DbEngine::Sqlite(slot) => slot.wait_idle().await,
+            DbEngine::Odbc(slot) => slot.wait_idle().await,
+            _ => {}
+        }
+    }
+
+    /// 懒开显式事务（会话层在 auto_commit=false 且不在事务内时调用）：
+    /// PG 发 BEGIN；SQLite 仅在连接仍处于 autocommit（未开事务）时发
+    /// BEGIN。其它引擎无操作。
+    pub async fn begin_transaction(&mut self) -> Result<(), String> {
+        if matches!(self, DbEngine::Sqlite(_)) {
+            return self
+                .with_sqlite(|conn| {
+                    if !conn.is_autocommit() {
+                        return Ok(());
+                    }
+                    conn.execute_batch("BEGIN")
+                        .map_err(|e| format!("SQLite：{e}"))
+                })
+                .await;
+        }
+        if let DbEngine::Postgres(client) = self {
+            return client
+                .simple_query("BEGIN")
+                .await
+                .map_err(|e| format!("PostgreSQL：{e}"))
+                .map(|_| ());
+        }
+        Ok(())
     }
 
     /// 提交当前事务。各引擎实现方式不同：
@@ -514,7 +662,17 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
                 .await
             }
             DbEngine::Sqlite(_) => {
-                self.with_sqlite(|conn| conn.execute("COMMIT", []).map(|_| ()).map_err(|e| format!("SQLite：{e}"))).await
+                self.with_sqlite(|conn| {
+                    // 没有活动事务时 SQLite 的 COMMIT 报「no transaction is
+                    // active」：按钮重复点/无修改场景直接视为成功
+                    if conn.is_autocommit() {
+                        return Ok(());
+                    }
+                    conn.execute("COMMIT", [])
+                        .map(|_| ())
+                        .map_err(|e| format!("SQLite：{e}"))
+                })
+                .await
             }
             DbEngine::Redis { .. } => Err("Redis 没有事务概念".to_string()),
             DbEngine::Closed => Err("连接已关闭".to_string()),
@@ -544,7 +702,15 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
                 .await
             }
             DbEngine::Sqlite(_) => {
-                self.with_sqlite(|conn| conn.execute("ROLLBACK", []).map(|_| ()).map_err(|e| format!("SQLite：{e}"))).await
+                self.with_sqlite(|conn| {
+                    if conn.is_autocommit() {
+                        return Ok(());
+                    }
+                    conn.execute("ROLLBACK", [])
+                        .map(|_| ())
+                        .map_err(|e| format!("SQLite：{e}"))
+                })
+                .await
             }
             DbEngine::Redis { .. } => Err("Redis 没有事务概念".to_string()),
             DbEngine::Closed => Err("连接已关闭".to_string()),
@@ -557,9 +723,9 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
     /// - 达梦：本地标志位（opts[0] 逐语句决定）
     /// - Oracle：本地标志位（执行层在 auto_commit=true 时逐 DML 追加协议级
     ///   commit；Oracle 协议没有 SET autocommit 命令）
-    /// - PG/SQLite：本地标志位（执行层在 auto_commit=false 时逐语句前置
-    ///   BEGIN 检查——PG 的 simple_query 不支持嵌套 BEGIN，SQLite 的
-    ///   autocommit 是连接属性，显式事务用 BEGIN 打开）
+    /// - PG/SQLite：本地标志位（会话层在 auto_commit=false 且不在事务内时
+    ///   经 begin_transaction 懒开 BEGIN——PG 的 simple_query 不支持嵌套
+    ///   BEGIN，SQLite 的 autocommit 是连接属性，显式事务用 BEGIN 打开）
     /// - Redis：无事务概念
     pub async fn set_auto_commit(&mut self, val: bool) -> Result<(), String> {
         match self {
@@ -600,99 +766,79 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
 
 
 
-    /// 同步 SQLite 连接的阻塞包裹：连接取出 → spawn_blocking 内执行闭包 →
-    /// 连接归还（错误也归还；panic/取消置 Closed 由会话层重建）。
+    /// 同步 SQLite 连接的阻塞包裹：连接经 BlockingSlot 移入 spawn_blocking
+    /// 内执行闭包，收尾（含 panic 展开）归还槽内；外层超时丢弃 future 不会
+    /// 丢连接，后续操作等阻塞任务归还后继续。
     /// rusqlite 的 Connection 是 Send 非 Sync，不能跨 await 直接持有。
     async fn with_sqlite<T, F>(&mut self, f: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce(&rusqlite::Connection) -> Result<T, String> + Send + 'static,
     {
-        let taken = std::mem::replace(self, DbEngine::Closed);
-        let DbEngine::Sqlite(engine) = taken else {
-            *self = taken;
+        let DbEngine::Sqlite(slot) = self else {
             return Err("连接已关闭".to_string());
         };
-        let result = tokio::task::spawn_blocking(move || {
-            let r = f(&engine.conn);
-            (r, engine)
-        })
-        .await
-        .map_err(|e| format!("SQLite 任务失败：{e}"));
-        match result {
-            Ok((r, engine)) => {
-                *self = DbEngine::Sqlite(engine);
-                r
-            }
-            Err(e) => {
-                // JoinError（panic/取消）：连接已无法取回，置 Closed 由会话层重建
-                *self = DbEngine::Closed;
-                Err(e)
-            }
+        match slot
+            .run(move |engine: &mut SqliteEngine| {
+                // 取到连接后复位取消位：上一次取消/超时的粘滞值不能误伤本次
+                // 操作（progress handler 会轮询该位；非查询操作如目录/详情也
+                // 走这里）；db_query 语句间取消由循环顶部检查，且超时孤儿任务
+                // 需在取到连接前仍看到 true 才能被中断
+                engine
+                    .cancelled
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                f(&engine.conn)
+            })
+            .await
+        {
+            Ok(result) => result,
+            Err(e) => Err(format!("SQLite 任务失败：{e}")),
         }
     }
 
 
-    /// 同步达梦连接的阻塞包裹：连接取出 → spawn_blocking
-    /// 内执行闭包 → 连接归还（错误/取消也归还，避免连接丢失）。dm-pure 是
-    /// 纯同步驱动（std::net），闭包内可直接调用其 API。
+    /// 同步达梦连接的阻塞包裹（BlockingSlot 同型）：dm-pure 是纯同步驱动
+    /// （std::net），闭包内可直接调用其 API。
     async fn with_dameng<T, F>(&mut self, f: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce(&mut dm_pure::DmClient) -> Result<T, String> + Send + 'static,
     {
-        let taken = std::mem::replace(self, DbEngine::Closed);
-        let DbEngine::Dameng(mut client) = taken else {
-            *self = taken;
+        let DbEngine::Dameng(slot) = self else {
             return Err("连接已关闭".to_string());
         };
-        let result = tokio::task::spawn_blocking(move || {
-            let r = f(&mut client);
-            (r, client)
-        })
-        .await
-        .map_err(|e| format!("达梦任务失败：{e}"));
-        match result {
-            Ok((r, client)) => {
-                *self = DbEngine::Dameng(client);
-                r
-            }
-            Err(e) => {
-                // JoinError（panic/取消）：连接已无法取回，置 Closed 由会话层重建
-                *self = DbEngine::Closed;
-                Err(e)
-            }
+        match slot
+            .run(move |client: &mut dm_pure::DmClient| f(client))
+            .await
+        {
+            Ok(result) => result,
+            Err(e) => Err(format!("达梦任务失败：{e}")),
         }
     }
 
-    /// 同步 ODBC 连接的阻塞包裹（with_dameng 同型）：ODBC 是纯同步 C API，
+    /// 同步 ODBC 连接的阻塞包裹（BlockingSlot 同型）：ODBC 是纯同步 C API，
     /// 句柄经 OdbcDbc 的 Send 包装跨线程；同一时刻仅此闭包持有连接。
     async fn with_odbc<T, F>(&mut self, f: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce(&mut OdbcEngine) -> Result<T, String> + Send + 'static,
     {
-        let taken = std::mem::replace(self, DbEngine::Closed);
-        let DbEngine::Odbc(mut engine) = taken else {
-            *self = taken;
+        let DbEngine::Odbc(slot) = self else {
             return Err("连接已关闭".to_string());
         };
-        let result = tokio::task::spawn_blocking(move || {
-            let r = f(&mut engine);
-            (r, engine)
-        })
-        .await
-        .map_err(|e| format!("ODBC 任务失败：{e}"));
-        match result {
-            Ok((r, engine)) => {
-                *self = DbEngine::Odbc(engine);
-                r
-            }
-            Err(e) => {
-                // JoinError（panic/取消）：连接已无法取回，置 Closed 由会话层重建
-                *self = DbEngine::Closed;
-                Err(e)
-            }
+        match slot
+            .run(move |engine: &mut OdbcEngine| {
+                // 同 SQLite：取到连接后复位粘滞取消位，避免上一次取消/超时
+                // 让后续目录/详情/事务操作的行循环立刻停摆
+                engine
+                    .cancel
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                f(engine)
+            })
+            .await
+        {
+            Ok(result) => result,
+            Err(e) => Err(format!("ODBC 任务失败：{e}")),
         }
     }
 
@@ -1540,11 +1686,11 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
                 // PG extended protocol 拿不到 DML 的 affected rows（空列即视为已执行）
                 Ok(summary)
             }
-            DbEngine::Oracle(oracle_conn) => match oracle_conn {
+            DbEngine::Oracle(oracle_conn) => match &mut oracle_conn.driver {
                 // 自研异步驱动：query 流式取行，PL/SQL 匿名块的隐式结果集
                 // 由 QueryResult 自动接续（oracle_async 的 Msg 27 链）；
                 // 取消经 TNS Break Marker 真中断
-                OracleConn::Legacy(conn) => {
+                OracleDriver::Legacy(conn) => {
                 use oracle_async::Queryable as _;
                 let mut rs = tokio::select! {
                     res = conn.query(sql) => res.map_err(|e| format!("Oracle：{}", oracle_err(e)))?,
@@ -1582,10 +1728,6 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
                     }
                     let mut batch: Vec<Vec<String>> = Vec::with_capacity(ROWS_PER_BATCH);
                     loop {
-                        if summary.rows_read >= max_rows {
-                            summary.truncated = true;
-                            break;
-                        }
                         tokio::select! {
                             _ = cancel_notify.notified() => {
                                 let _ = rs.break_connection().await;
@@ -1595,6 +1737,13 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
                             row_res = rs.next_row() => {
                                 match row_res {
                                     Ok(Some(row)) => {
+                                        if summary.rows_read >= max_rows {
+                                            // 已读满 max_rows 仍多出一行：截断
+                                            //（多探的一行不展示；恰好 max_rows
+                                            // 行时下轮 next_row 返回 None 不判截断）
+                                            summary.truncated = true;
+                                            break;
+                                        }
                                         let cells: Vec<String> =
                                             row.values().iter().map(|v| v.to_string()).collect();
                                         batch.push(cells);
@@ -1628,7 +1777,7 @@ pub async fn connect(record: &DbConnectionRecord) -> Result<(DbEngine, String), 
                 }
                 // 官方驱动：批量桥接（每批 ≤300 行 + 批间取消检查；
                 // 取消/隐式结果集的降级语义见 oracle_official 模块头）
-                OracleConn::Official(off) => {
+                OracleDriver::Official(off) => {
                     off.exec_streaming(sql, max_rows, cancel_notify, on_columns, on_rows)
                         .await
                 }
@@ -2241,22 +2390,11 @@ async fn ob_oracle_usernames(conn: &mut mysql_async::Conn) -> Result<Vec<String>
 /// DBA 字典视图自适应（DBeaver OracleUtils.getAdminAllViewPrefix 同义的
 /// 自动探测形态）：探测 dba_objects 可读（SELECT ANY DICTIONARY /
 /// SELECT_CATALOG_ROLE）即切 DBA_*（实例全量可见），否则 ALL_*（仅当前
-/// 用户可访问对象）。每次目录操作探测一回（一条 ROWNUM=1 的轻量探测）；
-/// 失败按无权限回 ALL_*（普通用户查 dba_objects 直接 ORA-00942）
+/// 用户可访问对象）。探测结果缓存在 OracleConn 上（连接期权限稳定），
+/// 每个连接只探测一次，后续目录/详情/定义调用零额外往返；失败按无权限
+/// 回 ALL_*（普通用户查 dba_objects 直接 ORA-00942）。
 pub(crate) async fn oracle_dict_prefix(conn: &mut OracleConn) -> &'static str {
-    match conn
-        .query_rows("SELECT 1 FROM dba_objects WHERE ROWNUM = 1")
-        .await
-    {
-        Ok(mut rs) => {
-            if rs.next_row().is_some() {
-                "dba"
-            } else {
-                "all"
-            }
-        }
-        Err(_) => "all",
-    }
+    conn.dict_prefix().await
 }
 
 /// Oracle 容错计数：查询失败（权限/视图缺失）返回 None

@@ -180,9 +180,9 @@ export const HexPreview = memo(function HexPreview({
       hex: `0x${b.toString(16).toUpperCase().padStart(2, '0')}`,
       dec: String(b),
       bin: b.toString(2).padStart(8, '0'),
-      char: b >= 32 && b <= 126 ? `'${String.fromCharCode(b)}'` : 'non-printable',
+      char: b >= 32 && b <= 126 ? `'${String.fromCharCode(b)}'` : t('files.byteNonPrintable', '不可打印'),
     };
-  }, [hoveredByteIndex, data]);
+  }, [hoveredByteIndex, data, t]);
 
   const hasMore = data.length < totalSize;
 
@@ -191,7 +191,7 @@ export const HexPreview = memo(function HexPreview({
       {/* 顶部控制栏 */}
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-surface/50 px-4 py-2 text-ui-xs">
         <div className="flex items-center gap-2 select-none">
-          <span className="text-foreground font-semibold">HEX DUMP</span>
+          <span className="text-foreground font-semibold">{t('files.hexDumpTitle', 'HEX 转储')}</span>
           <span className="text-foreground-subtle">
             {t('files.loadedBytes', {
               loaded: formatSize(data.length),
@@ -372,28 +372,28 @@ export const HexPreview = memo(function HexPreview({
       </div>
 
       {/* 底部字节探测器状态栏（鼠标悬浮字节时实时解码） */}
-      <div className="flex h-6 shrink-0 items-center justify-between border-t border-border/60 bg-surface/80 px-4 text-[11px] text-foreground-subtle select-none">
+      <div className="flex h-6 shrink-0 items-center justify-between border-t border-border/60 bg-surface/80 px-4 text-ui-2xs text-foreground-subtle select-none">
         {inspector ? (
           <div className="flex items-center gap-3">
             <span>
-              Offset: <span className="text-foreground">{inspector.offset}</span>
+              {t('files.byteOffset', '偏移:')} <span className="text-foreground">{inspector.offset}</span>
             </span>
             <span>
-              Hex: <span className="text-terminal-cyan font-bold">{inspector.hex}</span>
+              {t('files.byteHex', '十六进制:')} <span className="text-terminal-cyan font-bold">{inspector.hex}</span>
             </span>
             <span>
-              Dec: <span className="text-terminal-yellow font-bold">{inspector.dec}</span>
+              {t('files.byteDec', '十进制:')} <span className="text-terminal-yellow font-bold">{inspector.dec}</span>
             </span>
             <span>
-              Bin: <span className="text-foreground font-mono">{inspector.bin}</span>
+              {t('files.byteBin', '二进制:')} <span className="text-foreground font-mono">{inspector.bin}</span>
             </span>
             <span>
-              Char: <span className="text-terminal-green font-bold">{inspector.char}</span>
+              {t('files.byteChar', '字符:')} <span className="text-terminal-green font-bold">{inspector.char}</span>
             </span>
           </div>
         ) : (
           <span className="text-foreground-subtlest">
-            移动光标至字节查看详细十六进制/ASCII/十进制信息
+            {t('files.byteInspectorHint', '移动光标至字节查看详细十六进制/ASCII/十进制信息')}
           </span>
         )}
       </div>

@@ -25,6 +25,7 @@ import {
   type EditorPanelState,
 } from '@/editor/editorPanelState';
 import { editorStorage } from '@/services/editorStorage';
+import { disposeAllEditorModels, disposeEditorModel } from '@/editor/editorModelCache';
 import { info as logInfo } from '@/utils/logger';
 import type { EditorFileDescriptor } from '@/editor/types';
 
@@ -339,6 +340,7 @@ export function EditorProvider({ children }: { children: ReactNode }) {
         clearTimeout(timer);
       }
       timers.clear();
+      disposeAllEditorModels();
     };
   }, []);
 
@@ -391,6 +393,7 @@ export function EditorProvider({ children }: { children: ReactNode }) {
       updateConflictRemotes((map) => map.delete(id));
       updateSaveErrors((map) => map.delete(id));
       updateLoadErrors((map) => map.delete(id));
+      disposeEditorModel(id);
       applyPanelState((current) => removeFile(current, id).state);
     },
     [

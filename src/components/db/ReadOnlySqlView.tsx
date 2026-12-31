@@ -20,6 +20,7 @@ import { setupMonacoEnvironment } from '@/editor/monacoEnvironment';
 import { initMonacoTheme, VELOTERM_MONACO_THEME } from '@/editor/monacoTheme';
 import { ensureExtendedLanguages } from '@/editor/languages';
 import { formatSqlText } from '@/components/db/sqlFormat';
+import { monacoFontSize } from '@/lib/uiFont';
 
 let languagesRegistered = false;
 
@@ -76,7 +77,7 @@ export function ReadOnlySqlView({
       automaticLayout: true,
       fontFamily: 'var(--font-mono)',
       fontLigatures: true,
-      fontSize: 13,
+      fontSize: monacoFontSize(1),
       lineHeight: 20,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,

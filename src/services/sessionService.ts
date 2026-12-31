@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { createSafeUsizeCounter } from '@/utils/safeUsize';
+import { JS_MAX_SAFE_INTEGER } from '@/utils/safeUsize';
 import { getDbKv, setDbKv } from './dbStorage';
 
 /**
@@ -16,7 +16,25 @@ export interface SessionModel {
 }
 
 const FALLBACK_STORAGE_KEY = 'veloterm:sessions:fallback:v1';
-const nextFallbackSessionId = createSafeUsizeCounter(1);
+
+/** 基于现存记录计算下一个未占用主键（max + 1），避免固定从 1 自增撞已有 id */
+function nextFallbackSessionId(list: SessionModel[]): number {
+  let maxId = 0;
+  for (const item of list) {
+    if (Number.isSafeInteger(item.id) && item.id > maxId) {
+      maxId = item.id;
+    }
+  }
+  if (maxId >= JS_MAX_SAFE_INTEGER) {
+    return 1;
+  }
+  const used = new Set(list.map((item) => item.id));
+  let candidate = maxId + 1;
+  while (used.has(candidate)) {
+    candidate = candidate >= JS_MAX_SAFE_INTEGER ? 1 : candidate + 1;
+  }
+  return candidate;
+}
 
 function readFallbackSessions(): SessionModel[] {
   try {
@@ -51,7 +69,7 @@ export async function saveSession(session: SessionModel): Promise<SessionModel> 
     return invoke<SessionModel>('save_session', { session });
   }
   const list = readFallbackSessions();
-  const normalizedId = session.id > 0 ? session.id : nextFallbackSessionId();
+  const normalizedId = session.id > 0 ? session.id : nextFallbackSessionId(list);
   const saved: SessionModel = {
     ...session,
     id: normalizedId,

@@ -8,10 +8,13 @@ const mergeUiClasses = extendTailwindMerge({
       'font-size': [
         'text-ui-xl',
         'text-ui-lg',
+        'text-ui-md',
         'text-ui-base',
         'text-ui-caption',
         'text-ui-sm',
         'text-ui-xs',
+        'text-ui-2xs',
+        'text-ui-3xs',
         'text-mobile-input-safe',
       ],
     },

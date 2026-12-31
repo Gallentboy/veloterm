@@ -200,6 +200,16 @@ fn build_client(insecure_tls: bool) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
+/// 请求体形态：内存字节（小对象/API 调用）或流式文件（大对象上传，不整文件驻留内存）
+enum S3Body {
+    Bytes(Vec<u8>),
+    File {
+        path: std::path::PathBuf,
+        size: u64,
+        sha256: String,
+    },
+}
+
 async fn send_signed_request(
     cfg: &S3ProfileConfig,
     method: reqwest::Method,
@@ -207,6 +217,25 @@ async fn send_signed_request(
     key: Option<&str>,
     query: BTreeMap<String, String>,
     payload: Vec<u8>,
+) -> Result<reqwest::Response, String> {
+    send_signed_request_body(
+        cfg,
+        method,
+        bucket,
+        key,
+        query,
+        S3Body::Bytes(payload),
+    )
+    .await
+}
+
+async fn send_signed_request_body(
+    cfg: &S3ProfileConfig,
+    method: reqwest::Method,
+    bucket: Option<&str>,
+    key: Option<&str>,
+    query: BTreeMap<String, String>,
+    body: S3Body,
 ) -> Result<reqwest::Response, String> {
     let region = if cfg.region.trim().is_empty() {
         "us-east-1"
@@ -224,7 +253,13 @@ async fn send_signed_request(
     let now = Utc::now();
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     let date_stamp = now.format("%Y%m%d").to_string();
-    let payload_hash = sha256_hex(&payload);
+    let (payload_hash, content_length) = match &body {
+        S3Body::Bytes(bytes) => (
+            sha256_hex(bytes),
+            if bytes.is_empty() { None } else { Some(bytes.len() as u64) },
+        ),
+        S3Body::File { size, sha256, .. } => (sha256.clone(), Some(*size)),
+    };
 
     let canonical_headers = format!(
         "host:{host_header}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
@@ -262,8 +297,25 @@ async fn send_signed_request(
         .header("x-amz-date", &amz_date)
         .header("x-amz-content-sha256", &payload_hash)
         .header("authorization", auth_header);
-    if !payload.is_empty() {
-        req = req.body(payload);
+    if let Some(len) = content_length {
+        req = req.header(reqwest::header::CONTENT_LENGTH, len);
+    }
+    match body {
+        S3Body::Bytes(bytes) => {
+            if !bytes.is_empty() {
+                req = req.body(bytes);
+            }
+        }
+        S3Body::File { path, .. } => {
+            use tokio_util::io::ReaderStream;
+            let file = tokio::fs::File::open(&path)
+                .await
+                .map_err(|e| format!("Failed to open local file for upload: {e}"))?;
+            req = req.body(reqwest::Body::wrap_stream(ReaderStream::with_capacity(
+                file,
+                256 * 1024,
+            )));
+        }
     }
 
     let resp = req
@@ -276,6 +328,78 @@ async fn send_signed_request(
         return Err(format!("S3 HTTP {status}: {}", body.trim()));
     }
     Ok(resp)
+}
+
+/// 流式读取上传文件的 SHA-256 与大小（用于 SigV4 payload hash，不整文件读入内存）
+async fn hash_file_sha256(path: &std::path::Path) -> Result<(u64, String), String> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| format!("Failed to open local file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        match file.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                total += n as u64;
+            }
+            Err(e) => return Err(format!("Failed to read local file: {e}")),
+        }
+    }
+    Ok((total, hex_encode(&hasher.finalize())))
+}
+
+/// 流式读取响应体并限制最大字节数；`truncate_ok = true` 时读满 cap 即截断返回，
+/// 否则超限报错（不把整个超大对象读进内存）。返回值：(body, truncated, content_length)
+async fn read_body_capped(
+    resp: reqwest::Response,
+    cap: usize,
+    truncate_ok: bool,
+) -> Result<(Vec<u8>, bool, Option<u64>), String> {
+    let mut resp = resp;
+    let content_len = resp.content_length();
+    if !truncate_ok
+        && let Some(len) = content_len
+        && len > cap as u64
+    {
+        return Err(format!(
+            "Object exceeds {} MB inline preview limit",
+            cap / (1024 * 1024)
+        ));
+    }
+    let mut bytes = Vec::with_capacity(
+        content_len
+            .map(|l| l.min(cap as u64) as usize)
+            .unwrap_or(0),
+    );
+    let mut truncated = false;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > cap {
+                    if truncate_ok {
+                        let take = cap.saturating_sub(bytes.len());
+                        if let Some(part) = chunk.get(..take) {
+                            bytes.extend_from_slice(part);
+                        }
+                        truncated = true;
+                        break;
+                    }
+                    return Err(format!(
+                        "Object exceeds {} MB inline preview limit",
+                        cap / (1024 * 1024)
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => return Err(format!("Failed to read object body: {e}")),
+        }
+    }
+    Ok((bytes, truncated, content_len))
 }
 
 fn parse_list_buckets_xml(xml: &str) -> Result<Vec<S3BucketInfo>, String> {
@@ -333,7 +457,7 @@ fn parse_list_objects_xml(
             .children()
             .find(|c| c.has_tag_name("Prefix"))
             .and_then(|c| c.text())
-            .map(|s| s.trim().to_string())
+            .map(|s| s.to_string())
             && !dir_key.is_empty()
         {
             let name = dir_key
@@ -357,12 +481,12 @@ fn parse_list_objects_xml(
     }
 
     for obj in root.children().filter(|n| n.has_tag_name("Contents")) {
+        // Key 不 trim：对象键首尾空格是合法字符，trim 会把 `a` 与 ` a ` 混淆/改键
         let key = obj
             .children()
             .find(|c| c.has_tag_name("Key"))
             .and_then(|c| c.text())
             .unwrap_or("")
-            .trim()
             .to_string();
         if key.is_empty() || key == prefix {
             continue;
@@ -475,8 +599,6 @@ pub async fn s3_preview_object(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_string();
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let size = bytes.len() as u64;
 
     let lower_key = key.to_ascii_lowercase();
     let is_image = content_type.starts_with("image/")
@@ -487,11 +609,16 @@ pub async fn s3_preview_object(
         || lower_key.ends_with(".webp")
         || lower_key.ends_with(".svg");
 
+    // 流式读取并限流：图片上限 5MB（超限报错），文本只取前 512KB（截断标记）
+    let cap = if is_image {
+        5 * 1024 * 1024
+    } else {
+        512 * 1024
+    };
+    let (bytes, truncated, content_len) = read_body_capped(resp, cap, !is_image).await?;
+    let size = content_len.unwrap_or(bytes.len() as u64);
+
     if is_image {
-        let cap = 5 * 1024 * 1024;
-        if bytes.len() > cap {
-            return Err("Image exceeds 5 MB inline preview limit".to_string());
-        }
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         return Ok(S3PreviewResult {
             key,
@@ -504,10 +631,7 @@ pub async fn s3_preview_object(
         });
     }
 
-    let max_text = 512 * 1024;
-    let truncated = bytes.len() > max_text;
-    let slice = if truncated { &bytes[..max_text] } else { &bytes };
-    let text = String::from_utf8_lossy(slice).into_owned();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     Ok(S3PreviewResult {
         key,
         content_type,
@@ -542,11 +666,36 @@ pub async fn s3_download_object(
         Vec::new(),
     )
     .await?;
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    let path_str = file.path().to_string_lossy().into_owned();
-    tokio::fs::write(file.path(), &bytes)
-        .await
-        .map_err(|e| format!("Failed to write file: {e}"))?;
+    let path = file.path().to_path_buf();
+    let path_str = path.to_string_lossy().into_owned();
+    // 流式落盘：逐 chunk 写入，不把整个对象读进内存
+    let write_result: Result<(), String> = async {
+        use tokio::io::AsyncWriteExt;
+        let mut resp = resp;
+        let mut out = tokio::fs::File::create(&path)
+            .await
+            .map_err(|e| format!("Failed to create file: {e}"))?;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    out.write_all(&chunk)
+                        .await
+                        .map_err(|e| format!("Failed to write file: {e}"))?;
+                }
+                Ok(None) => break,
+                Err(e) => return Err(format!("Failed to read object body: {e}")),
+            }
+        }
+        out.flush()
+            .await
+            .map_err(|e| format!("Failed to flush file: {e}"))?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = write_result {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(e);
+    }
     Ok(Some(path_str))
 }
 
@@ -565,16 +714,20 @@ pub async fn s3_upload_pick_and_put(
     } else {
         format!("{}{}", prefix.trim_end_matches('/'), format!("/{file_name}"))
     };
-    let bytes = tokio::fs::read(file.path())
-        .await
-        .map_err(|e| format!("Failed to read local file: {e}"))?;
-    send_signed_request(
+    let file_path = file.path().to_path_buf();
+    // 先流式算 SHA-256 与大小，再流式上传（不整文件读入内存）
+    let (size, sha256) = hash_file_sha256(&file_path).await?;
+    send_signed_request_body(
         &config,
         reqwest::Method::PUT,
         Some(&bucket),
         Some(&key),
         BTreeMap::new(),
-        bytes,
+        S3Body::File {
+            path: file_path,
+            size,
+            sha256,
+        },
     )
     .await?;
     Ok(Some(key))

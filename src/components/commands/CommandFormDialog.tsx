@@ -30,10 +30,10 @@ const PLATFORM_OPTIONS = [
 ] as const;
 const PLATFORM_ORDER: string[] = PLATFORM_OPTIONS.map((opt) => opt.value);
 
-const DANGER_OPTIONS: Array<{ value: DangerLevel; label: string }> = [
-  { value: 'safe', label: '安全' },
-  { value: 'confirm', label: '需确认' },
-  { value: 'destructive', label: '危险' },
+const DANGER_OPTIONS: Array<{ value: DangerLevel; labelKey: string }> = [
+  { value: 'safe', labelKey: 'commands.danger.safe' },
+  { value: 'confirm', labelKey: 'commands.danger.confirm' },
+  { value: 'destructive', labelKey: 'commands.danger.destructive' },
 ];
 
 interface CommandFormDialogProps {
@@ -189,7 +189,7 @@ export function CommandFormDialog({ node, onClose, onSave }: CommandFormDialogPr
         {/* 左列：命令核心 */}
         <div className="flex min-w-0 flex-col gap-3.5">
           <FormField label={t('commands.form.title')}>
-            <TextInput value={title} onChange={(e) => setTitle(e.target.value)} placeholder="sed 全局替换文件内容" />
+            <TextInput value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t('commands.form.titlePlaceholder', 'sed 全局替换文件内容')} />
           </FormField>
 
           <FormField label={t('commands.form.command')}>
@@ -219,20 +219,20 @@ export function CommandFormDialog({ node, onClose, onSave }: CommandFormDialogPr
                       <TextInput
                         value={param.label}
                         onChange={(e) => updateParam(param.name, 'label', e.target.value)}
-                        placeholder="显示名"
+                        placeholder={t('commands.form.paramLabelPlaceholder', '显示名')}
                         className="h-6 min-w-0 flex-1 text-ui-xs"
                       />
                       <TextInput
                         value={param.default}
                         onChange={(e) => updateParam(param.name, 'default', e.target.value)}
-                        placeholder="默认值"
+                        placeholder={t('commands.form.paramDefaultPlaceholder', '默认值')}
                         className="h-6 w-24 shrink-0 text-ui-xs"
                       />
                     </div>
                     <TextInput
                       value={param.description}
                       onChange={(e) => updateParam(param.name, 'description', e.target.value)}
-                      placeholder="参数说明"
+                      placeholder={t('commands.form.paramDescPlaceholder', '参数说明')}
                       className="h-6 text-ui-xs"
                     />
                   </div>
@@ -287,7 +287,7 @@ export function CommandFormDialog({ node, onClose, onSave }: CommandFormDialogPr
                 <TextArea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder={'支持 Markdown：`-i` 就地修改、**s/old/new/g** 全局替换\n- 列表项\n```bash\n示例代码块\n```'}
+                  placeholder={t('commands.form.descriptionPlaceholder', '支持 Markdown：`-i` 就地修改、**s/old/new/g** 全局替换\n- 列表项\n```bash\n示例代码块\n```')}
                   className="max-h-72 flex-auto"
                 />
               )}
@@ -298,7 +298,7 @@ export function CommandFormDialog({ node, onClose, onSave }: CommandFormDialogPr
             <TextInput
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
-              placeholder="批量修改配置文件中的端口/密码"
+              placeholder={t('commands.form.purposePlaceholder', '批量修改配置文件中的端口/密码')}
             />
           </FormField>
 
@@ -318,7 +318,7 @@ export function CommandFormDialog({ node, onClose, onSave }: CommandFormDialogPr
                 <TextInput
                   value={tagsInput}
                   onChange={(e) => setTagsInput(e.target.value)}
-                  placeholder="sed, 替换, 文本"
+                  placeholder={t('commands.form.tagsPlaceholder', 'sed, 替换, 文本')}
                 />
               </FormField>
             </div>
@@ -369,7 +369,7 @@ export function CommandFormDialog({ node, onClose, onSave }: CommandFormDialogPr
                       : 'border-border text-foreground-subtle hover:bg-surface-hover',
                   )}
                 >
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </button>
               ))}
             </div>

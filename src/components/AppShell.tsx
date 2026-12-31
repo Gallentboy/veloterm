@@ -655,6 +655,10 @@ export function AppShell() {
                 <div className={cn('h-full min-h-0 w-full', page !== 'liveTail' && 'hidden')}>
                   <LiveTailScreen />
                 </div>
+                {/* 批量执行页持久挂载（同 SFTP/DB）：切页保持运行中批次与结果/取消入口 */}
+                <div className={cn('h-full min-h-0 w-full', page !== 'batchExec' && 'hidden')}>
+                  <BatchExecScreen isVisible={page === 'batchExec'} />
+                </div>
                 {page === 'home' ? (
                   <WelcomeScreen
                     onNewTerminal={handleOpenNewTerminal}
@@ -685,7 +689,7 @@ export function AppShell() {
                   <PortForwardScreen />
                 ) : page === 's3Browser' ? (
                   <S3BrowserScreen />
-                ) : page === 'files' || page === 'zk' || page === 'grpc' || page === 'db' || page === 'maven' || page === 'archiveEditor' || page === 'liveTail' ? null : page === 'hosts' ? (
+                ) : page === 'files' || page === 'zk' || page === 'grpc' || page === 'db' || page === 'maven' || page === 'archiveEditor' || page === 'liveTail' || page === 'batchExec' ? null : page === 'hosts' ? (
                   <HostsScreen
                     onConnectHost={(host) => {
                       createSession({ hostId: host.id, customTitle: host.name });
@@ -704,8 +708,6 @@ export function AppShell() {
                   <RelaysScreen />
                 ) : page === 'history' ? (
                   <CommandHistoryScreen />
-                ) : page === 'batchExec' ? (
-                  <BatchExecScreen />
                 ) : page === 'jsScript' ? (
                   <JsScriptScreen />
                 ) : page === 'scheduler' ? (

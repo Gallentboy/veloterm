@@ -51,7 +51,7 @@ export function GroupFormDialog({ node, defaultParentId, groups, onSave, onClose
     >
       <div className="flex flex-col gap-3.5">
         <FormField label={t('groups.form.name')}>
-          <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="生产环境" />
+          <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder={t('groups.form.namePlaceholder', '生产环境')} />
         </FormField>
         <FormField label={t('groups.form.parent')}>
           <SelectMenu

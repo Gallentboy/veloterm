@@ -161,9 +161,13 @@ function TreeLine({
       {node.detail ? <span className="ml-1.5 text-foreground-subtle">{node.detail}</span> : null}
       {node.cost != null || node.rows != null || node.bytes != null ? (
         <span className="ml-1.5 text-foreground-subtlest">
-          {node.cost != null ? `Cost ${fmtNum(node.cost)}` : ''}
+          {node.cost != null
+            ? t('db.explainCost', '成本 {{cost}}', { cost: fmtNum(node.cost) })
+            : ''}
           {node.cost != null && node.rows != null ? ' · ' : ''}
-          {node.rows != null ? `Rows ${fmtNum(node.rows)}` : ''}
+          {node.rows != null
+            ? t('db.explainRows', '行数 {{rows}}', { rows: fmtNum(node.rows) })
+            : ''}
           {(node.cost != null || node.rows != null) && node.bytes != null ? ' · ' : ''}
           {node.bytes != null ? fmtBytes(node.bytes) : ''}
         </span>
@@ -221,6 +225,7 @@ function TreePlanView({
 /// ── 形态二：React Flow 拓扑图 ─────────────────────────────────────────
 
 function PlanNodeCard(props: NodeProps) {
+  const { t } = useTranslation();
   const d = props.data as unknown as PlanNodeData;
   return (
     <div
@@ -239,15 +244,19 @@ function PlanNodeCard(props: NodeProps) {
       </ControlHintTooltip>
       {d.detail ? (
         <ControlHintTooltip title={d.detail} side="top" delayMs={350} block>
-          <div className="mt-0.5 line-clamp-2 font-mono text-[10px] leading-snug break-all text-foreground-subtle">
+          <div className="mt-0.5 line-clamp-2 font-mono text-ui-xs leading-snug break-all text-foreground-subtle">
             {d.detail}
           </div>
         </ControlHintTooltip>
       ) : null}
       {d.cost != null || d.rows != null || d.bytes != null ? (
-        <div className="mt-1 flex flex-wrap gap-x-2.5 font-mono text-[10px] text-foreground-subtlest">
-          {d.cost != null ? <span>Cost {fmtNum(d.cost)}</span> : null}
-          {d.rows != null ? <span>Rows {fmtNum(d.rows)}</span> : null}
+        <div className="mt-1 flex flex-wrap gap-x-2.5 font-mono text-ui-xs text-foreground-subtlest">
+          {d.cost != null ? (
+            <span>{t('db.explainCost', '成本 {{cost}}', { cost: fmtNum(d.cost) })}</span>
+          ) : null}
+          {d.rows != null ? (
+            <span>{t('db.explainRows', '行数 {{rows}}', { rows: fmtNum(d.rows) })}</span>
+          ) : null}
           {d.bytes != null ? <span>{fmtBytes(d.bytes)}</span> : null}
         </div>
       ) : null}
@@ -448,7 +457,7 @@ export function ExplainPlanGraph({
             </button>
           ))}
         </div>
-        <span className="shrink-0 text-[10px] text-foreground-subtlest">
+        <span className="shrink-0 text-ui-xs text-foreground-subtlest">
           <span className="mr-1 inline-block size-2 rounded-sm border border-destructive/70 bg-destructive/20 align-middle" />
           {t('db.explainLegendHot')}
           <span className="mx-1 inline-block size-2 rounded-sm border border-terminal-yellow/60 bg-terminal-yellow/20 align-middle" />

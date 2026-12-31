@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// 单次反编译响应读取超时（JVM 预热后正常 5~15ms，60s 为宽容上限）
+const RESPONSE_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 状态信息
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -26,7 +29,8 @@ pub struct DecompilerStatus {
 pub struct DecompilerDaemon {
     child: Child,
     stdin: ChildStdin,
-    reader: BufReader<ChildStdout>,
+    /// 输出读取器：响应超时路径会 take 到工作线程，超时后置 None（下次 ensure 重拉）
+    reader: Option<BufReader<ChildStdout>>,
     last_used: Instant,
 }
 
@@ -198,11 +202,24 @@ impl DecompilerManager {
         }
     }
 
-    /// 确保常驻进程启动
+    /// 确保常驻进程启动（子进程已退出或输出通道失效时自动重拉）
     fn ensure_daemon_started(&self) -> Result<(), String> {
         let mut lock = self.daemon.lock().map_err(|e| format!("锁竞争失败: {}", e))?;
         if lock.is_some() {
-            return Ok(());
+            let healthy = match lock.as_mut() {
+                Some(daemon) => {
+                    daemon.reader.is_some() && matches!(daemon.child.try_wait(), Ok(None))
+                }
+                None => false,
+            };
+            if healthy {
+                return Ok(());
+            }
+            eprintln!("[decompiler] 常驻 Worker 已退出或通道失效，清理后重新拉起");
+            if let Some(mut dead) = lock.take() {
+                let _ = dead.child.kill();
+                let _ = dead.child.wait();
+            }
         }
 
         let java_bin = self.find_java_bin().ok_or_else(|| {
@@ -281,7 +298,7 @@ impl DecompilerManager {
         *lock = Some(DecompilerDaemon {
             child,
             stdin,
-            reader,
+            reader: Some(reader),
             last_used: Instant::now(),
         });
 
@@ -307,18 +324,56 @@ impl DecompilerManager {
         daemon.stdin.flush().map_err(|e| format!("刷新管道失败: {}", e))?;
 
         // 接收单行响应: RES \t <reqId> \t OK/ERR \t <base64Payload>
-        let mut resp_line = String::new();
-        daemon
+        // read_line 带超时：把 reader 交给工作线程读取，超时则杀 Worker，避免永久持锁挂死
+        let reader = daemon
             .reader
-            .read_line(&mut resp_line)
-            .map_err(|e| format!("读取 Worker 响应失败: {}", e))?;
+            .take()
+            .ok_or("常驻 Worker 输出通道不可用")?;
+        let (line_tx, line_rx) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut reader = reader;
+            let mut line = String::new();
+            let res = reader.read_line(&mut line).map(|_| line);
+            let _ = line_tx.send(res);
+            reader
+        });
+        let resp_line = match line_rx.recv_timeout(RESPONSE_READ_TIMEOUT) {
+            Ok(Ok(line)) => {
+                if let Ok(reader) = reader_thread.join() {
+                    daemon.reader = Some(reader);
+                }
+                line
+            }
+            Ok(Err(e)) => {
+                let _ = reader_thread.join();
+                return Err(format!("读取 Worker 响应失败: {}", e));
+            }
+            Err(_) => {
+                let _ = daemon.child.kill();
+                let _ = daemon.child.wait();
+                let _ = reader_thread.join();
+                return Err(format!(
+                    "等待 Worker 响应超时（>{}s），已终止常驻进程",
+                    RESPONSE_READ_TIMEOUT.as_secs()
+                ));
+            }
+        };
 
         daemon.last_used = Instant::now();
 
-        let resp_line = resp_line.trim();
-        let parts: Vec<&str> = resp_line.split('\t').collect();
+        let resp_line_trimmed = resp_line.trim();
+        let parts: Vec<&str> = resp_line_trimmed.split('\t').collect();
         if parts.len() < 4 || parts.first().copied() != Some("RES") {
-            return Err(format!("Worker 响应格式错误: {}", resp_line));
+            return Err(format!("Worker 响应格式错误: {}", resp_line_trimmed));
+        }
+        let expected_req_id = req_id.to_string();
+        if parts.get(1).copied() != Some(expected_req_id.as_str()) {
+            let _ = daemon.child.kill();
+            return Err(format!(
+                "Worker 响应 reqId 不匹配: 期望 {}，实际 {}",
+                expected_req_id,
+                parts.get(1).copied().unwrap_or("")
+            ));
         }
 
         let status = parts.get(2).copied().unwrap_or("");
@@ -337,13 +392,27 @@ impl DecompilerManager {
         }
     }
 
-    /// 停止常驻 Worker 进程并释放内存
+    /// 停止常驻 Worker 进程并释放内存（宽限 500ms 后超时强杀）
     pub fn stop_daemon(&self) {
         if let Ok(mut lock) = self.daemon.lock() {
             if let Some(mut daemon) = lock.take() {
                 let _ = writeln!(daemon.stdin, "EXIT");
                 let _ = daemon.stdin.flush();
-                // 宽限 500ms 后强制杀死
+                // 宽限 500ms 等待优雅退出；仍未退出则强杀并回收，绝不无限 wait 阻塞调用方
+                let deadline = Instant::now() + Duration::from_millis(500);
+                loop {
+                    match daemon.child.try_wait() {
+                        Ok(Some(_)) => return,
+                        Ok(None) => {
+                            if Instant::now() >= deadline {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let _ = daemon.child.kill();
                 let _ = daemon.child.wait();
             }
         }
@@ -395,14 +464,12 @@ fn is_java_24_or_higher<P: AsRef<Path>>(bin: P) -> bool {
 }
 
 /// 获取候选资源根目录（用于在开发态与打包态定位 resources/decompiler）
+/// 顺序：可执行文件相对/打包路径优先；仅 debug 构建才考虑当前工作目录相对路径
+/// （发布包若优先信任 cwd，攻击者在可写目录放同名 jar/JRE 即可导致任意代码执行）。
 fn get_candidate_resource_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
-    // 1. 当前工作目录下的 src-tauri/resources
-    roots.push(PathBuf::from("src-tauri/resources"));
-    roots.push(PathBuf::from("resources"));
-
-    // 2. 当前运行可执行文件所在目录及其父目录
+    // 1. 当前运行可执行文件所在目录及其父目录
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             roots.push(parent.join("resources"));
@@ -413,6 +480,13 @@ fn get_candidate_resource_roots() -> Vec<PathBuf> {
                 roots.push(grand.join("resources"));
             }
         }
+    }
+
+    // 2. 仅开发构建（debug）允许从源码树相对路径定位资源
+    #[cfg(debug_assertions)]
+    {
+        roots.push(PathBuf::from("src-tauri/resources"));
+        roots.push(PathBuf::from("resources"));
     }
 
     roots

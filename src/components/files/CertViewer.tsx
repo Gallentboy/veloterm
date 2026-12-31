@@ -68,25 +68,32 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
     setError(null);
+    setData(null);
     invoke<CertParseResult>('parse_certificate', { content })
       .then((res) => {
+        if (cancelled) return;
         setData(res);
         setActiveIndex(0);
       })
       .catch((err) => {
+        if (cancelled) return;
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [content]);
 
   if (loading) {
     return (
       <div className={cn('flex h-full w-full items-center justify-center bg-popover text-ui-sm text-foreground-subtle', className)}>
-        <span>正在解析证书信息...</span>
+        <span>{t('files.certParsing', '正在解析证书信息...')}</span>
       </div>
     );
   }
@@ -95,9 +102,9 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
     return (
       <div className={cn('flex h-full w-full flex-col items-center justify-center gap-2.5 bg-popover p-6 text-center', className)}>
         <AlertCircle className="size-6 text-warning" />
-        <span className="text-ui-sm font-semibold text-foreground">无法以 X.509 结构解析此证书</span>
+        <span className="text-ui-sm font-semibold text-foreground">{t('files.certParseFailed', '无法以 X.509 结构解析此证书')}</span>
         <p className="max-w-md font-mono text-ui-xs text-foreground-subtle break-all">
-          {error || '没有找到合法的证书数据'}
+          {error || t('files.certNoData', '没有找到合法的证书数据')}
         </p>
       </div>
     );
@@ -137,7 +144,7 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
           <div className="scrollbar-hair flex items-center gap-1.5 overflow-x-auto rounded-xl border border-border/70 bg-surface/40 p-1 select-none">
             <div className="flex shrink-0 items-center gap-1 px-2 text-foreground-subtle">
               <Layers className="size-3.5" />
-              <span className="font-sans text-ui-xs font-medium">证书链:</span>
+              <span className="font-sans text-ui-xs font-medium">{t('files.certChain', '证书链:')}</span>
             </div>
             {data.certificates.map((cert, idx) => {
               const active = idx === activeIndex;
@@ -153,12 +160,12 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
                       : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
                   )}
                 >
-                  <span className="size-4 shrink-0 rounded-full bg-surface text-center leading-4 text-[10px]">
+                  <span className="size-4 shrink-0 rounded-full bg-surface text-center leading-4 text-ui-xs">
                     {idx + 1}
                   </span>
                   <span className="max-w-[180px] truncate">{cert.subjectCn}</span>
                   {cert.isCa ? (
-                    <span className="rounded bg-surface px-1 text-[9px] text-foreground-subtlest uppercase">
+                    <span className="rounded bg-surface px-1 text-ui-3xs text-foreground-subtlest uppercase">
                       CA
                     </span>
                   ) : null}
@@ -180,7 +187,7 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
                   {currentCert.subjectCn}
                 </span>
                 {currentCert.isSelfSigned ? (
-                  <span className="shrink-0 rounded-full bg-terminal-yellow/15 px-2 py-0.5 text-[10px] font-semibold text-terminal-yellow">
+                  <span className="shrink-0 rounded-full bg-terminal-yellow/15 px-2 py-0.5 text-ui-xs font-semibold text-terminal-yellow">
                     {t('files.selfSigned')}
                   </span>
                 ) : null}
@@ -208,11 +215,11 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
             </div>
             <div className="space-y-1 text-ui-xs">
               <div className="flex justify-between">
-                <span className="text-foreground-subtle">生效起始:</span>
+                <span className="text-foreground-subtle">{t('files.certNotBefore', '生效起始:')}</span>
                 <span className="text-foreground">{currentCert.notBefore}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-foreground-subtle">到期截止:</span>
+                <span className="text-foreground-subtle">{t('files.certNotAfter', '到期截止:')}</span>
                 <span className="font-semibold text-foreground">{currentCert.notAfter}</span>
               </div>
             </div>
@@ -227,7 +234,7 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
             <div className="min-w-0">
               <div className="text-foreground font-semibold truncate">{currentCert.issuerCn}</div>
               <ControlHintTooltip title={currentCert.issuerFull} side="top" block>
-                <div className="text-foreground-subtle truncate text-[11px]">
+                <div className="text-foreground-subtle truncate text-ui-2xs">
                   {currentCert.issuerFull}
                 </div>
               </ControlHintTooltip>
@@ -241,20 +248,20 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
             <div className="flex items-center justify-between font-sans text-ui-xs font-semibold text-foreground select-none">
               <div className="flex items-center gap-1.5">
                 <Globe className="size-3.5 text-terminal-green" />
-                <span>涵盖域名与 IP ({currentCert.sans.length})</span>
+                <span>{t('files.certSansTitle', '涵盖域名与 IP ({{count}})', { count: currentCert.sans.length })}</span>
               </div>
               <button
                 type="button"
                 onClick={() => void copyText(currentCert.sans.join('\n'), 'sans')}
-                className="flex items-center gap-1 text-[11px] font-normal text-foreground-subtle hover:text-foreground"
+                className="flex items-center gap-1 text-ui-2xs font-normal text-foreground-subtle hover:text-foreground"
               >
                 {copiedKey === 'sans' ? <Check className="size-3 text-terminal-green" /> : <Copy className="size-3" />}
-                <span>{copiedKey === 'sans' ? t('files.copied') : '复制全部域名'}</span>
+                <span>{copiedKey === 'sans' ? t('files.copied') : t('files.certCopySans', '复制全部域名')}</span>
               </button>
             </div>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {currentCert.sans.map((san, idx) => (
-                <ControlHintTooltip key={idx} title="点击复制域名" side="top" delayMs={350}>
+                <ControlHintTooltip key={idx} title={t('files.certCopyDomainHint', '点击复制域名')} side="top" delayMs={350}>
                   <span
                     onClick={() => void copyText(san, `san-${idx}`)}
                     className="cursor-pointer rounded-md border border-border/60 bg-surface px-2 py-0.5 text-ui-xs text-foreground transition-colors hover:border-border-hover hover:bg-hover select-none"
@@ -276,28 +283,28 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
 
           <div className="divide-y divide-border/40 text-ui-xs">
             <div className="flex items-center justify-between py-1.5">
-              <span className="text-foreground-subtle">序列号:</span>
+              <span className="text-foreground-subtle">{t('files.certSerialNumber', '序列号:')}</span>
               <span className="text-foreground">{currentCert.serialNumber}</span>
             </div>
             <div className="flex items-center justify-between py-1.5">
-              <span className="text-foreground-subtle">签名算法:</span>
+              <span className="text-foreground-subtle">{t('files.certSignatureAlgorithm', '签名算法:')}</span>
               <span className="text-foreground">{currentCert.signatureAlgorithm}</span>
             </div>
             <div className="flex items-center justify-between py-1.5">
-              <span className="text-foreground-subtle">公钥算法:</span>
+              <span className="text-foreground-subtle">{t('files.certPublicKeyAlgorithm', '公钥算法:')}</span>
               <span className="text-foreground">{currentCert.publicKeyInfo}</span>
             </div>
             <div className="flex items-center justify-between py-1.5 gap-2">
-              <span className="text-foreground-subtle shrink-0">SHA-256 指纹:</span>
+              <span className="text-foreground-subtle shrink-0">{t('files.certSha256Label', 'SHA-256 指纹:')}</span>
               <div className="flex items-center gap-1 min-w-0">
                 <div className="min-w-0">
                   <ControlHintTooltip title={currentCert.sha256Fingerprint} side="top" block>
-                    <span className="block truncate text-foreground font-mono text-[11px]">
+                    <span className="block truncate text-foreground font-mono text-ui-2xs">
                       {currentCert.sha256Fingerprint}
                     </span>
                   </ControlHintTooltip>
                 </div>
-                <ControlHintTooltip title="复制 SHA-256" side="top">
+                <ControlHintTooltip title={t('files.certCopySha256', '复制 SHA-256')} side="top">
                   <button
                     type="button"
                     onClick={() => void copyText(currentCert.sha256Fingerprint, 'sha256')}
@@ -309,16 +316,16 @@ export const CertViewer = memo(function CertViewer({ content, className }: CertV
               </div>
             </div>
             <div className="flex items-center justify-between py-1.5 gap-2">
-              <span className="text-foreground-subtle shrink-0">SHA-1 指纹:</span>
+              <span className="text-foreground-subtle shrink-0">{t('files.certSha1Label', 'SHA-1 指纹:')}</span>
               <div className="flex items-center gap-1 min-w-0">
                 <div className="min-w-0">
                   <ControlHintTooltip title={currentCert.sha1Fingerprint} side="top" block>
-                    <span className="block truncate text-foreground font-mono text-[11px]">
+                    <span className="block truncate text-foreground font-mono text-ui-2xs">
                       {currentCert.sha1Fingerprint}
                     </span>
                   </ControlHintTooltip>
                 </div>
-                <ControlHintTooltip title="复制 SHA-1" side="top">
+                <ControlHintTooltip title={t('files.certCopySha1', '复制 SHA-1')} side="top">
                   <button
                     type="button"
                     onClick={() => void copyText(currentCert.sha1Fingerprint, 'sha1')}

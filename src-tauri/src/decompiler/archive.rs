@@ -10,6 +10,11 @@ use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
 
+/// 元数据读取（MANIFEST/pom.properties）上限：防恶意大条目耗尽内存
+const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+/// 单个条目读取上限（防 zip 炸弹 / 超大条目打爆内存）
+const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Jar 内部条目节点
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JarEntryNode {
@@ -99,7 +104,9 @@ pub fn parse_jar_structure<P: AsRef<Path>>(file_path: P) -> Result<JarStructureO
             continue;
         }
 
-        total_files += 1;
+        if !is_dir {
+            total_files += 1;
+        }
         let is_class = !is_dir && norm_path.ends_with(".class");
         let name = norm_path.split('/').last().unwrap_or(&norm_path).to_string();
         let is_inner_class = is_class && name.contains('$');
@@ -108,18 +115,26 @@ pub fn parse_jar_structure<P: AsRef<Path>>(file_path: P) -> Result<JarStructureO
             total_classes += 1;
         }
 
-        // 识别 MANIFEST.MF
+        // 识别 MANIFEST.MF（带上限读取）
         if norm_path == "META-INF/MANIFEST.MF" && manifest_content.is_none() {
             let mut s = String::new();
-            if entry.read_to_string(&mut s).is_ok() {
+            if (&mut entry)
+                .take(MAX_METADATA_BYTES)
+                .read_to_string(&mut s)
+                .is_ok()
+            {
                 manifest_content = Some(s);
             }
         }
 
-        // 识别 pom.properties (取找到的第一个)
+        // 识别 pom.properties (取找到的第一个，带上限读取)
         if norm_path.starts_with("META-INF/maven/") && norm_path.ends_with("pom.properties") && pom_properties_content.is_none() {
             let mut s = String::new();
-            if entry.read_to_string(&mut s).is_ok() {
+            if (&mut entry)
+                .take(MAX_METADATA_BYTES)
+                .read_to_string(&mut s)
+                .is_ok()
+            {
                 pom_properties_content = Some(s);
             }
         }
@@ -188,12 +203,30 @@ pub fn read_jar_entry_bytes<P: AsRef<Path>>(file_path: P, entry_path: &str) -> R
         })
         .ok_or_else(|| format!("Jar 包中未找到条目: {}", entry_path))?;
 
-    let mut entry = archive
+    let entry = archive
         .by_index(idx)
         .map_err(|e| format!("打开条目失败: {}", e))?;
 
-    let mut buffer = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buffer).map_err(|e| format!("读取条目失败: {}", e))?;
+    let declared = entry.size();
+    if declared > MAX_ENTRY_BYTES {
+        return Err(format!(
+            "条目过大（{} 字节，超过 {} MB 上限）",
+            declared,
+            MAX_ENTRY_BYTES / (1024 * 1024)
+        ));
+    }
+    // 不信任 zip 头的 size 做预分配；限量读取防 zip 炸弹
+    let mut buffer = Vec::with_capacity((declared as usize).min(1024 * 1024));
+    entry
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut buffer)
+        .map_err(|e| format!("读取条目失败: {}", e))?;
+    if buffer.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(format!(
+            "条目解压后超过 {} MB 上限",
+            MAX_ENTRY_BYTES / (1024 * 1024)
+        ));
+    }
     Ok(buffer)
 }
 

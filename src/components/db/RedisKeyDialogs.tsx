@@ -201,7 +201,7 @@ export function RedisKeyEditorModal({
             {t('db.loadingDefinition')}
           </div>
         ) : data.truncated ? (
-          <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-ui-xs text-amber-500">
+          <p className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-xs text-warning">
             {t('db.redisTruncatedReadonly')}
           </p>
         ) : !kindEditable ? (
@@ -268,12 +268,13 @@ function PairRowsEditor({
   onChange: (rows: { field: string; value: string }[]) => void;
   addLabel: string;
 }) {
+  const { t } = useTranslation();
   const update = (i: number, patch: Partial<{ field: string; value: string }>) => {
     onChange(rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   };
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex gap-1.5 px-0.5 text-[10px] font-semibold uppercase tracking-wide text-foreground-subtlest select-none">
+      <div className="flex gap-1.5 px-0.5 text-ui-xs font-semibold uppercase tracking-wide text-foreground-subtlest select-none">
         <span className="w-40 shrink-0">{firstLabel}</span>
         <span className="min-w-0 flex-1">{secondLabel}</span>
         <span className="w-6 shrink-0" />
@@ -295,7 +296,7 @@ function PairRowsEditor({
               type="button"
               className={rowButtonClass}
               onClick={() => onChange(rows.filter((_, idx) => idx !== i))}
-              aria-label="remove row"
+              aria-label={t('db.redisRemoveRow', '删除行')}
             >
               <Trash2 className="size-3" />
             </button>
@@ -328,6 +329,7 @@ function ListRowsEditor({
   addLabel: string;
   reorder?: boolean;
 }) {
+  const { t } = useTranslation();
   const update = (i: number, v: string) => onChange(rows.map((r, idx) => (idx === i ? v : r)));
   const move = (i: number, delta: -1 | 1) => {
     const j = i + delta;
@@ -338,14 +340,14 @@ function ListRowsEditor({
   };
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wide text-foreground-subtlest select-none">
+      <div className="px-0.5 text-ui-xs font-semibold uppercase tracking-wide text-foreground-subtlest select-none">
         {label}
       </div>
       <div className="scrollbar-slim flex max-h-72 flex-col gap-1 overflow-y-auto pr-0.5">
         {rows.map((row, i) => (
           <div key={i} className="flex items-center gap-1.5">
             {reorder ? (
-              <span className="w-6 shrink-0 text-center font-mono text-[10px] text-foreground-subtlest select-none">
+              <span className="w-6 shrink-0 text-center font-mono text-ui-xs text-foreground-subtlest select-none">
                 {i}
               </span>
             ) : null}
@@ -361,7 +363,7 @@ function ListRowsEditor({
                   className={rowButtonClass}
                   disabled={i === 0}
                   onClick={() => move(i, -1)}
-                  aria-label="move up"
+                  aria-label={t('db.redisMoveUp', '上移')}
                 >
                   <ArrowUp className="size-3" />
                 </button>
@@ -370,7 +372,7 @@ function ListRowsEditor({
                   className={rowButtonClass}
                   disabled={i === rows.length - 1}
                   onClick={() => move(i, 1)}
-                  aria-label="move down"
+                  aria-label={t('db.redisMoveDown', '下移')}
                 >
                   <ArrowDown className="size-3" />
                 </button>
@@ -380,7 +382,7 @@ function ListRowsEditor({
               type="button"
               className={rowButtonClass}
               onClick={() => onChange(rows.filter((_, idx) => idx !== i))}
-              aria-label="remove row"
+              aria-label={t('db.redisRemoveRow', '删除行')}
             >
               <Trash2 className="size-3" />
             </button>

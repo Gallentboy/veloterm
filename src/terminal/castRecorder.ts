@@ -37,12 +37,20 @@ export interface CastRecording {
   events: CastEvent[];
 }
 
+/** 录制容量上限：事件数与输出字符数（防止长时间录制无界吃内存） */
+const MAX_RECORDING_EVENTS = 50_000;
+const MAX_RECORDING_CHARS = 8 * 1024 * 1024;
+const TRUNCATION_MARKER =
+  '\r\n\x1b[33m[录制内容超出上限，后续输出已截断]\x1b[0m\r\n';
+
 export class CastRecorder {
   private header: CastHeader | null = null;
   private events: CastEvent[] = [];
   private base = 0;
   private lastSize = '';
   private running = false;
+  private totalChars = 0;
+  private truncated = false;
 
   get isRecording(): boolean {
     return this.running;
@@ -50,6 +58,8 @@ export class CastRecorder {
 
   start(cols: number, rows: number, title: string): void {
     this.events = [];
+    this.totalChars = 0;
+    this.truncated = false;
     this.header = {
       version: 2,
       width: cols,
@@ -73,7 +83,17 @@ export class CastRecorder {
   }
 
   feedOutput(text: string): void {
-    if (!this.running || !text) return;
+    if (!this.running || !text || this.truncated) return;
+    if (
+      this.events.length >= MAX_RECORDING_EVENTS ||
+      this.totalChars + text.length > MAX_RECORDING_CHARS
+    ) {
+      this.truncated = true;
+      // 截断标记只写一次（truncated 置位后后续 feedOutput 直接返回）
+      this.events.push([this.nowSec(), 'o', TRUNCATION_MARKER]);
+      return;
+    }
+    this.totalChars += text.length;
     this.events.push([this.nowSec(), 'o', text]);
   }
 
@@ -82,6 +102,7 @@ export class CastRecorder {
     if (!this.running) return;
     const size = `${cols}x${rows}`;
     if (size === this.lastSize) return;
+    if (this.events.length >= MAX_RECORDING_EVENTS) return;
     this.lastSize = size;
     this.events.push([this.nowSec(), 'r', size]);
   }
@@ -129,11 +150,12 @@ export function startCastRecording(
   return true;
 }
 
-/** 停止并留存成品；未在录制返回 null */
+/** 停止并留存成品；未在录制返回 null（停止后从 activeRecorders 移除，避免重挂载误判录制中） */
 export function stopCastRecording(sessionId: number): CastRecording | null {
   const recorder = activeRecorders.get(sessionId);
   if (!recorder) return null;
   const rec = recorder.stop();
+  activeRecorders.delete(sessionId);
   if (rec) lastRecordings.set(sessionId, rec);
   return rec;
 }

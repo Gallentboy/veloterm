@@ -53,10 +53,58 @@ mod unix_extras;
 mod urlcoding_impl;
 mod vim_impl;
 
+use std::io::Write;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, ProcessStatus, System, UpdateKind};
 
 fn main() {
     std::process::exit(coreutils::coreutils_main());
+}
+
+/// 下游管道关闭判定：Unix 的 EPIPE（BrokenPipe）以及 Windows 的
+/// ERROR_BROKEN_PIPE / ERROR_NO_DATA / ERROR_PIPE_NOT_CONNECTED。
+pub(crate) fn is_broken_pipe(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        e.kind() == std::io::ErrorKind::BrokenPipe
+            || matches!(e.raw_os_error(), Some(109 | 232 | 233))
+    }
+    #[cfg(not(windows))]
+    {
+        e.kind() == std::io::ErrorKind::BrokenPipe
+    }
+}
+
+/// 向 stdout 写一段文本（不自动补换行）。下游管道关闭时静默返回 `Err(())`，
+/// 其他写错误打印诊断后同样返回 `Err(())`；调用方见到 `Err` 应停止输出，
+/// 管道关闭场景直接返回 0 静默退出（对齐 GNU 被 SIGPIPE 终止的观感，且不
+/// 产生 panic 噪音）。
+///
+/// 为什么必须走本函数：Rust 运行期默认忽略 SIGPIPE，`println!/print!` 在
+/// 下游关闭（`ps | head`、`tar -tf | head`）时会 panic（退出码 101），故本
+/// crate 自研命令的 stdout 输出统一经 [`stdout_write`] / [`stdout_line`]。
+pub(crate) fn stdout_write(s: &str) -> Result<(), ()> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(s.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(e) if is_broken_pipe(&e) => Err(()),
+        Err(e) => {
+            eprintln!("coreutils: write error: {e}");
+            Err(())
+        }
+    }
+}
+
+/// 写一行到 stdout（自动补换行），语义同 [`stdout_write`]。
+pub(crate) fn stdout_line(line: &str) -> Result<(), ()> {
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{line}") {
+        Ok(()) => Ok(()),
+        Err(e) if is_broken_pipe(&e) => Err(()),
+        Err(e) => {
+            eprintln!("coreutils: write error: {e}");
+            Err(())
+        }
+    }
 }
 
 /// 刷新全部进程（ps 与 top 共用），显式指明刷新内容。

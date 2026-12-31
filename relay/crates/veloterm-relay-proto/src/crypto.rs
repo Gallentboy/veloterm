@@ -28,6 +28,11 @@ pub const EPHEMERAL_PUB_LEN: usize = 32;
 pub const SESSION_KEY_LEN: usize = 32;
 /// 单条记录明文上限（密文 = 明文 + 16B tag ≤ 65535 → 明文 ≤ 65519）。
 pub const RECORD_PLAINTEXT_MAX: usize = 65535 - 16;
+/// 写侧待加密明文缓冲的背压上限：达到后 poll_write 先把已有缓冲封帧
+/// 写给 inner 腾空间，避免无界增长（每方向最多约 256KB 写缓冲）。
+const TX_BUF_HIGH_WATER: usize = 256 * 1024;
+/// 内层读块大小（缓冲随流复用，不再每次 poll_read 在栈上开 64KB）。
+const READ_CHUNK: usize = 64 * 1024;
 /// HKDF info 域（协议域分隔）。
 const HKDF_INFO: &[u8] = b"veloterm-relay-v3";
 
@@ -101,32 +106,39 @@ impl DirectionCipher {
         Nonce::from(n)
     }
 
+    /// 封一条记录到可复用的 `frame`：长度头(2) ‖ 密文(明文+16B tag)。
+    /// frame 被清空后重写（保留容量，减少逐帧分配与拷贝）。
     #[inline]
-    fn seal(&mut self, plaintext: &[u8]) -> Vec<u8> {
-        let mut buf = plaintext.to_vec();
+    fn seal_frame(&mut self, plaintext: &[u8], frame: &mut Vec<u8>) {
+        debug_assert!(plaintext.len() <= RECORD_PLAINTEXT_MAX);
+        frame.clear();
+        frame.reserve(2 + plaintext.len() + 16);
+        frame.extend_from_slice(&[0u8; 2]);
+        frame.extend_from_slice(plaintext);
         let tag: Tag = self
             .cipher
-            .encrypt_in_place_detached(&self.nonce(), &[], &mut buf)
+            .encrypt_in_place_detached(&self.nonce(), &[], &mut frame[2..])
             .expect("加密不失败（内存操作）");
         self.counter = self.counter.checked_add(1).expect("记录计数器溢出（2^64 条，不可达）");
-        let mut out = Vec::with_capacity(buf.len() + 16);
-        out.extend_from_slice(&buf);
-        out.extend_from_slice(&tag);
-        out
+        let ct_len = (plaintext.len() + 16) as u16;
+        frame[..2].copy_from_slice(&ct_len.to_be_bytes());
+        frame.extend_from_slice(&tag);
     }
 
+    /// 解一条密文到可复用的 `out`（清空后写入明文）；认证失败返回 Err。
     #[inline]
-    fn open(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, ()> {
+    fn open_into(&mut self, ciphertext: &[u8], out: &mut Vec<u8>) -> Result<(), ()> {
         if ciphertext.len() < 16 {
             return Err(());
         }
         let (body, tag) = ciphertext.split_at(ciphertext.len() - 16);
-        let mut buf = body.to_vec();
+        out.clear();
+        out.extend_from_slice(body);
         self.cipher
-            .decrypt_in_place_detached(&self.nonce(), &[], &mut buf, tag.into())
+            .decrypt_in_place_detached(&self.nonce(), &[], out.as_mut_slice(), tag.into())
             .map_err(|_| ())?;
         self.counter = self.counter.checked_add(1).ok_or(())?;
-        Ok(buf)
+        Ok(())
     }
 }
 
@@ -142,12 +154,20 @@ pub struct EncryptedStream<S> {
     inner: S,
     tx: DirectionCipher,
     rx: DirectionCipher,
+    /// 待加密明文缓冲（`tx_buf[tx_buf_pos..]` 尚未封帧）
     tx_buf: Vec<u8>,
+    tx_buf_pos: usize,
+    /// 当前正在写出的密文帧（长度头 ‖ 密文 ‖ tag）与写偏移（复用容量）
+    tx_frame: Vec<u8>,
+    tx_frame_pos: usize,
+    /// 已解密待交付的明文
     rx_buf: Vec<u8>,
-    /// 内层裸读累积（完整/半条记录的密文字节）
+    rx_pos: usize,
+    /// 内层裸读累积的原始记录字节（有效区 `rx_raw[rx_raw_pos..]`）
     rx_raw: Vec<u8>,
-    /// 正在写出的当前帧（密文）与未写完的偏移
-    tx_frame: Option<(Vec<u8>, usize)>,
+    rx_raw_pos: usize,
+    /// 复用的内层读缓冲（替代每次 poll_read 的 64KB 栈数组）
+    read_buf: Vec<u8>,
 }
 
 impl<S> EncryptedStream<S> {
@@ -175,9 +195,14 @@ impl<S> EncryptedStream<S> {
             tx: DirectionCipher::new(&tx_key),
             rx: DirectionCipher::new(&rx_key),
             tx_buf: Vec::new(),
+            tx_buf_pos: 0,
+            tx_frame: Vec::new(),
+            tx_frame_pos: 0,
             rx_buf: Vec::new(),
+            rx_pos: 0,
             rx_raw: Vec::new(),
-            tx_frame: None,
+            rx_raw_pos: 0,
+            read_buf: vec![0u8; READ_CHUNK],
         }
     }
 
@@ -198,98 +223,170 @@ impl<S: AsyncRead + Unpin> AsyncRead for EncryptedStream<S> {
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
         loop {
-            // 1. 有解密好的明文 → 直接交付
-            if !this.rx_buf.is_empty() {
-                let n = out.remaining().min(this.rx_buf.len());
-                let chunk: Vec<u8> = this.rx_buf.drain(..n).collect();
-                out.put_slice(&chunk);
+            // 1. 有解密好的明文 → 按偏移切片交付（不 drain+collect 分配）
+            if this.rx_pos < this.rx_buf.len() {
+                let n = out.remaining().min(this.rx_buf.len() - this.rx_pos);
+                out.put_slice(&this.rx_buf[this.rx_pos..this.rx_pos + n]);
+                this.rx_pos += n;
+                if this.rx_pos == this.rx_buf.len() {
+                    this.rx_buf.clear();
+                    this.rx_pos = 0;
+                }
                 return Poll::Ready(Ok(()));
             }
             if out.remaining() == 0 {
                 return Poll::Ready(Ok(()));
             }
 
-            // 2. 从累积字节里解析尽可能多的完整记录（前缀消费）
-            while this.rx_raw.len() >= 2 {
-                let expect = u16::from_be_bytes([this.rx_raw[0], this.rx_raw[1]]) as usize;
+            // 2. 从累积字节里解析完整记录（有效区 rx_raw[rx_raw_pos..]，不 drain 拷贝）
+            while this.rx_raw.len() - this.rx_raw_pos >= 2 {
+                let start = this.rx_raw_pos;
+                let expect =
+                    u16::from_be_bytes([this.rx_raw[start], this.rx_raw[start + 1]]) as usize;
                 if expect < 16 {
                     return Poll::Ready(Err(record_error("记录长度非法（小于认证标签）")));
                 }
-                if this.rx_raw.len() < 2 + expect {
+                if this.rx_raw.len() - start < 2 + expect {
                     break; // 半条记录，继续从内层读
                 }
-                let ciphertext: Vec<u8> = this.rx_raw.drain(..2 + expect).skip(2).collect();
-                match this.rx.open(&ciphertext) {
-                    Ok(plain) => this.rx_buf = plain,
-                    Err(()) => {
+                let body_end = start + 2 + expect;
+                {
+                    let Self { rx, rx_raw, rx_buf, rx_pos, .. } = this;
+                    *rx_pos = 0;
+                    if rx.open_into(&rx_raw[start + 2..body_end], rx_buf).is_err() {
                         return Poll::Ready(Err(record_error(
                             "记录校验失败（数据被篡改或密钥不一致）",
-                        )))
+                        )));
                     }
+                }
+                this.rx_raw_pos = body_end;
+                if this.rx_raw_pos == this.rx_raw.len() {
+                    this.rx_raw.clear();
+                    this.rx_raw_pos = 0;
                 }
                 if !this.rx_buf.is_empty() {
                     break; // 回循环开头交付，避免单次 poll 无限解记录
                 }
             }
-            if !this.rx_buf.is_empty() {
+            if this.rx_pos < this.rx_buf.len() {
                 continue;
             }
 
-            // 3. 内层裸读累积（64KB 暂存 → rx_raw）
-            let mut scratch = [0u8; 64 * 1024];
-            let mut rb = ReadBuf::new(&mut scratch);
-            match Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
-                Poll::Ready(Ok(())) => {
-                    let got = rb.filled().len();
-                    if got == 0 {
-                        // 内层 EOF：无半条记录 → 干净 EOF；有 → 截断错误
-                        if this.rx_raw.is_empty() {
-                            return Poll::Ready(Ok(()));
-                        }
-                        return Poll::Ready(Err(record_error("记录被截断")));
-                    }
-                    this.rx_raw.extend_from_slice(rb.filled());
-                    // 回循环开头尝试解析
+            // 3. 内层裸读累积（复用 read_buf，不再每次在栈上开 64KB）
+            {
+                let Self { inner, rx_raw, rx_raw_pos, read_buf, .. } = this;
+                // 压缩已消费前缀（通常只剩半条记录），避免 rx_raw 无限增长
+                if *rx_raw_pos > 0 {
+                    let len = rx_raw.len();
+                    rx_raw.copy_within(*rx_raw_pos.., 0);
+                    rx_raw.truncate(len - *rx_raw_pos);
+                    *rx_raw_pos = 0;
                 }
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Pending => return Poll::Pending,
+                let mut rb = ReadBuf::new(read_buf.as_mut_slice());
+                match Pin::new(inner).poll_read(cx, &mut rb) {
+                    Poll::Ready(Ok(())) => {
+                        let got = rb.filled();
+                        if got.is_empty() {
+                            // 内层 EOF：无半条记录 → 干净 EOF；有 → 截断错误
+                            if rx_raw.is_empty() {
+                                return Poll::Ready(Ok(()));
+                            }
+                            return Poll::Ready(Err(record_error("记录被截断")));
+                        }
+                        rx_raw.extend_from_slice(got);
+                        // 回循环开头尝试解析
+                    }
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => return Poll::Pending,
+                }
             }
         }
     }
 }
 
+impl<S: AsyncWrite + Unpin> EncryptedStream<S> {
+    /// 尽量把 tx_frame 与 tx_buf 推向 inner 并 flush：
+    /// - 帧未写完先续写（inner 返回 Ok(0) 视为 WriteZero，避免 poll_flush 死循环）；
+    /// - tx_buf 按 ≤RECORD_PLAINTEXT_MAX 封帧复用 tx_frame 缓冲；
+    /// - 全部写空后 flush inner。
+    fn poll_flush_buffered(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        loop {
+            if self.tx_frame_pos < self.tx_frame.len() {
+                let Self { inner, tx_frame, tx_frame_pos, .. } = self;
+                match Pin::new(inner).poll_write(cx, &tx_frame[*tx_frame_pos..]) {
+                    Poll::Ready(Ok(0)) => {
+                        return Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::WriteZero,
+                            "加密记录写出返回 0 字节",
+                        )));
+                    }
+                    Poll::Ready(Ok(n)) => {
+                        *tx_frame_pos += n;
+                        continue;
+                    }
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => return Poll::Pending,
+                }
+            }
+            if !self.tx_frame.is_empty() {
+                self.tx_frame.clear();
+                self.tx_frame_pos = 0;
+            }
+            if self.tx_buf_pos < self.tx_buf.len() {
+                let take = (self.tx_buf.len() - self.tx_buf_pos).min(RECORD_PLAINTEXT_MAX);
+                let Self { tx, tx_buf, tx_buf_pos, tx_frame, .. } = self;
+                tx.seal_frame(&tx_buf[*tx_buf_pos..*tx_buf_pos + take], tx_frame);
+                *tx_buf_pos += take;
+                if *tx_buf_pos == tx_buf.len() {
+                    tx_buf.clear();
+                    *tx_buf_pos = 0;
+                }
+                continue;
+            }
+            return Pin::new(&mut self.inner).poll_flush(cx);
+        }
+    }
+}
+
 impl<S: AsyncWrite + Unpin> AsyncWrite for EncryptedStream<S> {
-    fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
-        this.tx_buf.extend_from_slice(buf);
-        Poll::Ready(Ok(buf.len()))
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        // 缓冲达到背压上限：先封帧写出已有明文腾空间；inner 暂时写不动则
+        // 返回 Pending（由 inner 的 waker 驱动重试），tx_buf 不会无界增长
+        if this.tx_buf.len() - this.tx_buf_pos >= TX_BUF_HIGH_WATER {
+            match this.poll_flush_buffered(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        // 压缩已封帧的前缀，避免 tx_buf 随长连接无限增长
+        if this.tx_buf_pos > 0 {
+            if this.tx_buf_pos == this.tx_buf.len() {
+                this.tx_buf.clear();
+            } else {
+                let len = this.tx_buf.len();
+                this.tx_buf.copy_within(this.tx_buf_pos.., 0);
+                this.tx_buf.truncate(len - this.tx_buf_pos);
+            }
+            this.tx_buf_pos = 0;
+        }
+        let pending = this.tx_buf.len();
+        let room = TX_BUF_HIGH_WATER.saturating_sub(pending).max(1);
+        let n = buf.len().min(room);
+        this.tx_buf.extend_from_slice(&buf[..n]);
+        Poll::Ready(Ok(n))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        loop {
-            if let Some((frame, offset)) = &mut this.tx_frame {
-                while *offset < frame.len() {
-                    match Pin::new(&mut this.inner).poll_write(cx, &frame[*offset..]) {
-                        Poll::Ready(Ok(n)) => *offset += n,
-                        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-                this.tx_frame = None;
-            }
-            if this.tx_buf.is_empty() {
-                return Pin::new(&mut this.inner).poll_flush(cx);
-            }
-            // 取 ≤RECORD_PLAINTEXT_MAX 一段封帧（长度头 + 密文）
-            let take = this.tx_buf.len().min(RECORD_PLAINTEXT_MAX);
-            let chunk: Vec<u8> = this.tx_buf.drain(..take).collect();
-            let ciphertext = this.tx.seal(&chunk);
-            let mut frame = Vec::with_capacity(2 + ciphertext.len());
-            frame.extend_from_slice(&(ciphertext.len() as u16).to_be_bytes());
-            frame.extend_from_slice(&ciphertext);
-            this.tx_frame = Some((frame, 0));
-        }
+        self.get_mut().poll_flush_buffered(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {

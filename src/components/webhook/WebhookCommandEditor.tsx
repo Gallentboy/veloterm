@@ -17,6 +17,7 @@ import { attachFindReplaceCommands, handleEditorKeyDownCapture } from '@/editor/
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { platformKind } from '@/lib/platform';
+import { monacoFontSize } from '@/lib/uiFont';
 import { cn } from '@/lib/utils';
 
 export interface WebhookCommandEditorProps {
@@ -71,7 +72,7 @@ export const WebhookCommandEditor = memo(function WebhookCommandEditor({
       automaticLayout: true,
       fontFamily: 'var(--font-mono)',
       fontLigatures: true,
-      fontSize: 12.5,
+      fontSize: monacoFontSize(1.5),
       lineHeight: 19,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
@@ -149,7 +150,7 @@ export const WebhookCommandEditor = memo(function WebhookCommandEditor({
       )}
     >
       {/* 编辑器顶栏辅助条 */}
-      <div className="flex h-7 shrink-0 items-center justify-between border-b border-border/50 bg-surface/50 px-2.5 text-[11px] text-foreground-subtle select-none">
+      <div className="flex h-7 shrink-0 items-center justify-between border-b border-border/50 bg-surface/50 px-2.5 text-ui-2xs text-foreground-subtle select-none">
         <div className="flex items-center gap-2">
           <Terminal className="size-3 text-terminal-green" />
           <span className="font-mono font-medium text-foreground">
@@ -159,7 +160,7 @@ export const WebhookCommandEditor = memo(function WebhookCommandEditor({
           <span className="text-border">|</span>
 
           {/* 快捷变量插值药丸 */}
-          <div className="flex items-center gap-1.5 text-[10px]">
+          <div className="flex items-center gap-1.5 text-ui-xs">
             {isMultiStep && stepIndex > 0 && (
               <>
                 <ControlHintTooltip title={t('webhook.insertPrevStdout', { defaultValue: '插入前一步标准输出' })} side="top">
@@ -197,7 +198,7 @@ export const WebhookCommandEditor = memo(function WebhookCommandEditor({
               <button
                 type="button"
                 onClick={() => handleInsertVariable('${body.ref}')}
-                className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-purple-400 border border-border/50 hover:border-border hover:bg-hover transition-colors"
+                className="flex items-center gap-0.5 rounded bg-surface px-1.5 py-0.5 font-mono text-terminal-magenta border border-border/50 hover:border-border hover:bg-hover transition-colors"
               >
                 <span>${'{body.ref}'}</span>
               </button>
@@ -211,7 +212,7 @@ export const WebhookCommandEditor = memo(function WebhookCommandEditor({
             variant="ghost"
             size="sm"
             onClick={handleCopy}
-            className="h-5 px-1.5 text-[10px] text-foreground-subtle hover:text-foreground"
+            className="h-5 px-1.5 text-ui-xs text-foreground-subtle hover:text-foreground"
           >
             {copied ? <Check className="size-2.5 text-terminal-green mr-1" /> : <Copy className="size-2.5 mr-1" />}
             <span>{copied ? t('common.copied', { defaultValue: '已复制' }) : t('common.copy', { defaultValue: '复制' })}</span>

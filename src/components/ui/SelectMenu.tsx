@@ -10,6 +10,8 @@ export interface SelectMenuOption {
   label: string;
   /** 次要说明行（如命令正文）；搜索同时匹配 label 与 description */
   description?: string;
+  /** 兼容旧调用方的 description 别名（部分页面仍传 subLabel，渲染/搜索按 description ?? subLabel 取） */
+  subLabel?: string;
 }
 
 export interface SelectMenuProps {
@@ -72,7 +74,7 @@ export function SelectMenu({
     return options.filter(
       (option) =>
         option.label.toLowerCase().includes(keyword) ||
-        (option.description?.toLowerCase().includes(keyword) ?? false),
+        ((option.description ?? option.subLabel)?.toLowerCase().includes(keyword) ?? false),
     );
   }, [options, query]);
 
@@ -190,6 +192,7 @@ export function SelectMenu({
                 {filtered.length > 0 ? (
                   filtered.map((option, index) => {
                     const isSelected = option.value === value;
+                    const description = option.description ?? option.subLabel;
                     return (
                       <button
                         key={option.value}
@@ -208,9 +211,9 @@ export function SelectMenu({
                           <span className="block truncate text-ui-sm text-foreground">
                             {option.label}
                           </span>
-                          {option.description ? (
+                          {description ? (
                             <span className="mt-0.5 block truncate font-mono text-ui-xs text-foreground-subtlest">
-                              {option.description}
+                              {description}
                             </span>
                           ) : null}
                         </span>

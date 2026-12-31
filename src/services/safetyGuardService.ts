@@ -12,15 +12,24 @@ export interface SafetyInspectResult {
   requireVerificationCode: boolean;
 }
 
+/** 单次安全分析超时（ms）：超时按 fail-closed 降级为 warning，避免输入永久冻结 */
+export const SAFETY_INSPECT_TIMEOUT_MS = 10_000;
+
 /**
  * 调用 Rust 安全分析引擎 inspect_command_safety。
  * 仅在 staging/prod 环境下进行高危检测；dev/test 快速返回 safe。
  * `isClean`: 是否来自 OSC 133 语义化坐标切片（若为 true 则在后端跳过 Prompt 剥离直飞 AST）。
+ *
+ * 超时策略（fail-closed）：invoke 在限定时间内未返回时，返回一条 warning
+ * 级别结果（requireVerificationCode=false）让调用方弹出确认框；这样既不
+ * 静默放行危险命令，也不会让输入门永远冻结。调用方确认后仍可执行，取消
+ * 则丢弃本次输入。invoke 自身抛错保持既有 fail-open 降级（不阻塞用户）。
  */
 export async function inspectCommandSafety(
   command: string,
   hostEnv: HostEnvironmentLevel = 'dev',
   isClean: boolean = false,
+  timeoutMs: number = SAFETY_INSPECT_TIMEOUT_MS,
 ): Promise<SafetyInspectResult> {
   const env = (hostEnv || 'dev').toLowerCase();
   if (env !== 'prod' && env !== 'staging') {
@@ -30,12 +39,31 @@ export async function inspectCommandSafety(
     };
   }
 
+  let timer: number | null = null;
   try {
-    return await invoke<SafetyInspectResult>('inspect_command_safety', {
-      command,
-      hostEnv: env,
-      isClean,
+    const effectiveTimeout =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : SAFETY_INSPECT_TIMEOUT_MS;
+    const timeoutPromise = new Promise<SafetyInspectResult>((resolve) => {
+      timer = window.setTimeout(() => {
+        console.error('[SafetyGuard] inspect_command_safety timed out');
+        resolve({
+          level: 'warning',
+          matchedRule: 'inspection-timeout',
+          ruleTitle: null,
+          explanation: null,
+          offendingCommand: null,
+          requireVerificationCode: false,
+        });
+      }, effectiveTimeout);
     });
+    return await Promise.race([
+      invoke<SafetyInspectResult>('inspect_command_safety', {
+        command,
+        hostEnv: env,
+        isClean,
+      }),
+      timeoutPromise,
+    ]);
   } catch (err) {
     console.error('[SafetyGuard] inspect_command_safety failed:', err);
     // 降级策略：分析接口异常时不阻塞用户正常执行
@@ -43,6 +71,10 @@ export async function inspectCommandSafety(
       level: 'safe',
       requireVerificationCode: false,
     };
+  } finally {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
   }
 }
 
@@ -181,4 +213,3 @@ export function extractCommandLineFromTerminal(
 export function cleanPrompt(text: string): string {
   return text.trim();
 }
-

@@ -75,7 +75,7 @@ function TriCell({ cell }: { cell: ProbeCell }) {
   const { t } = useTranslation();
   if (cell.state === 1) {
     return (
-      <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-terminal-green">
+      <span className="inline-flex items-center gap-0.5 font-mono text-ui-2xs text-terminal-green">
         {cell.name}:✓
       </span>
     );
@@ -83,14 +83,14 @@ function TriCell({ cell }: { cell: ProbeCell }) {
   if (cell.state === 2) {
     return (
       <ControlHintTooltip title={t('maven.probeUnknown')} side="top">
-        <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-terminal-yellow">
+        <span className="inline-flex items-center gap-0.5 font-mono text-ui-2xs text-terminal-yellow">
           {cell.name}:?
         </span>
       </ControlHintTooltip>
     );
   }
   return (
-    <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-foreground-subtlest">
+    <span className="inline-flex items-center gap-0.5 font-mono text-ui-2xs text-foreground-subtlest">
       {cell.name}:✗
     </span>
   );
@@ -127,7 +127,7 @@ function StatsBar({
         </div>
         <span className="font-mono tabular-nums">{pct}%</span>
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-foreground-subtlest select-none">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-ui-2xs text-foreground-subtlest select-none">
         <span>
           {t('maven.statActive')} {stats.active}
         </span>
@@ -176,12 +176,15 @@ function Field({
   hint?: string;
   className?: string;
 }) {
+  // 刻意用 div 而非 label（同 hosts/formFields 的 FormField 约定）：
+  // WebKit 会把 label 内点击转发给第一个可标签化后代，SelectMenu 触发器 /
+  // 测速按钮 / 输入框+按钮这类复合字段会被误触。
   return (
-    <label className={cn('flex min-w-0 flex-col gap-1', className)}>
+    <div className={cn('flex min-w-0 flex-col gap-1', className)}>
       <span className="text-ui-xs font-medium text-foreground-subtle select-none">{label}</span>
       {children}
-      {hint ? <span className="text-[11px] leading-snug text-foreground-subtlest">{hint}</span> : null}
-    </label>
+      {hint ? <span className="text-ui-2xs leading-snug text-foreground-subtlest">{hint}</span> : null}
+    </div>
   );
 }
 
@@ -575,7 +578,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
           <textarea
             value={gavList}
             onChange={(e) => setGavList(e.target.value)}
-            placeholder={'org.slf4j:slf4j-api:2.0.13\ncom.google.guava:guava:33.0.0-jre\n# 注释行'}
+            placeholder={t('maven.gavListPlaceholder', 'org.slf4j:slf4j-api:2.0.13\ncom.google.guava:guava:33.0.0-jre\n# 注释行')}
             rows={5}
             className="scrollbar-slim mt-2 w-full resize-y rounded-md border border-border/60 bg-input px-2.5 py-1.5 font-mono text-ui-xs text-foreground outline-none placeholder:text-foreground-subtlest focus:border-border-hover"
           />
@@ -619,7 +622,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
                     variant="link"
                     size="xs"
                     onClick={() => setShowSpeedModal(true)}
-                    className="h-auto p-0 text-[11px] font-normal gap-1 text-primary"
+                    className="h-auto p-0 text-ui-2xs font-normal gap-1 text-primary"
                   >
                     <Gauge className="size-3" />
                     {t('maven.speedTestBtn')}
@@ -693,7 +696,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
               align="start"
               block
             >
-              <span className="block truncate font-mono text-[11px] opacity-75">
+              <span className="block truncate font-mono text-ui-2xs opacity-75">
                 {resolveResult.failures.map((f) => f.item).join(', ')}
               </span>
             </ControlHintTooltip>
@@ -830,7 +833,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
               </span>
               <span className="flex-1" />
               {running ? (
-                <span className="animate-pulse font-mono text-[11px] text-terminal-green">{t('maven.live')}</span>
+                <span className="animate-pulse font-mono text-ui-2xs text-terminal-green">{t('maven.live')}</span>
               ) : null}
             </div>
             {stats || running ? (
@@ -856,13 +859,13 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
                   </p>
                 )}
                 <ControlHintTooltip title={summary.outputDir} side="top" align="start" block>
-                  <p className="truncate font-mono text-[11px] text-foreground-subtlest">
+                  <p className="truncate font-mono text-ui-2xs text-foreground-subtlest">
                     → {summary.outputDir}
                   </p>
                 </ControlHintTooltip>
                 {summary.reportPath ? (
                   <ControlHintTooltip title={summary.reportPath} side="top" align="start" block>
-                    <p className="truncate font-mono text-[11px] text-foreground-subtlest">
+                    <p className="truncate font-mono text-ui-2xs text-foreground-subtlest">
                       {t('maven.reportAt')}: {summary.reportPath}
                     </p>
                   </ControlHintTooltip>
@@ -871,7 +874,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
                   <ControlHintTooltip title={packSummary.outputFile} side="top" align="start" block>
                     <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2 py-1 text-ui-xs text-primary">
                       <Archive className="size-3.5 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
+                      <span className="min-w-0 flex-1 truncate font-mono text-ui-2xs">
                         {t('maven.packOfflineSuccess', {
                           count: packSummary.totalFiles,
                           bytes: formatBytes(packSummary.totalBytes),
@@ -889,7 +892,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
                         size="sm"
                         disabled={packingOffline}
                         onClick={() => void handlePackOffline()}
-                        className="h-7 w-full gap-1.5 text-[11px] font-medium text-foreground-subtle hover:text-foreground"
+                        className="h-7 w-full gap-1.5 text-ui-2xs font-medium text-foreground-subtle hover:text-foreground"
                       >
                         {packingOffline ? <Spinner className="size-3" /> : <Archive className="size-3" />}
                         {packingOffline ? t('maven.packingOffline') : t('maven.packOfflineBtn')}
@@ -924,7 +927,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
                 </div>
               ) : (
                 fileFeed.map((f, i) => (
-                  <div key={`${f.rel}-${i}`} className="flex items-center gap-1.5 py-px font-mono text-[11px]">
+                  <div key={`${f.rel}-${i}`} className="flex items-center gap-1.5 py-px font-mono text-ui-2xs">
                     {f.size ? (
                       !f.ok || f.size.includes('失败') ? (
                         <XCircle className="size-3 shrink-0 text-destructive" />
@@ -980,7 +983,7 @@ function DownloadTab({ env }: { env?: MavenEnvInfo | null }) {
             </Button>
           ) : null}
         </div>
-        <div ref={logRef} className="scrollbar-slim min-h-0 flex-1 overflow-y-auto px-2.5 py-1 font-mono text-[11px] leading-relaxed">
+        <div ref={logRef} className="scrollbar-slim min-h-0 flex-1 overflow-y-auto px-2.5 py-1 font-mono text-ui-2xs leading-relaxed">
           {logs.length === 0 ? (
             <span className="text-foreground-subtlest select-none">{t('maven.logsHint')}</span>
           ) : (
@@ -1134,7 +1137,7 @@ function SearchTab() {
               {t('maven.versions')}
             </label>
           </ControlHintTooltip>
-          <span className="text-[11px] text-foreground-subtlest">{t('maven.searchModeHint')}</span>
+          <span className="text-ui-2xs text-foreground-subtlest">{t('maven.searchModeHint')}</span>
         </div>
       </div>
 
@@ -1155,10 +1158,10 @@ function SearchTab() {
           <table className="w-full border-collapse text-ui-xs">
             <thead className="sticky top-0 z-10 bg-surface/95 backdrop-blur-xs">
               <tr className="border-b border-border/60 text-left font-semibold text-foreground-subtle">
-                <th className="px-3 py-2">GROUP</th>
-                <th className="px-3 py-2">ARTIFACT</th>
-                <th className="px-3 py-2">VERSION</th>
-                <th className="px-3 py-2">INFO</th>
+                <th className="px-3 py-2">{t('maven.colGroup', '组织')}</th>
+                <th className="px-3 py-2">{t('maven.colArtifact', '构件')}</th>
+                <th className="px-3 py-2">{t('maven.colVersion')}</th>
+                <th className="px-3 py-2">{t('maven.colInfo', '信息')}</th>
               </tr>
             </thead>
             <tbody>
@@ -1242,7 +1245,7 @@ function SearchTab() {
                   {outcome.suggestions.map((s) => (
                     <div key={s.version} className="flex items-center gap-2 rounded-md border border-border/40 bg-surface/30 px-2.5 py-1.5 font-mono text-ui-xs">
                       <span className="text-foreground">{s.version}</span>
-                      <span className="rounded bg-surface px-1 text-[10px] text-foreground-subtle border border-border/40">
+                      <span className="rounded bg-surface px-1 text-ui-xs text-foreground-subtle border border-border/40">
                         {s.tag}
                       </span>
                       <span className="ml-auto flex gap-2">
@@ -1353,7 +1356,7 @@ function UploadTab() {
               <input
                 value={dir}
                 onChange={(e) => setDir(e.target.value)}
-                placeholder="/data/m2-repo 或 Gradle cache 目录"
+                placeholder={t('maven.uploadDirPlaceholder', '/data/m2-repo 或 Gradle cache 目录')}
                 className={cn(INPUT_CLS, 'flex-1')}
               />
               <Button variant="outline" size="sm" onClick={() => void pickDir()}>
@@ -1448,7 +1451,7 @@ function UploadTab() {
           </p>
           {summary.failed.slice(0, 5).map((f) => (
             <ControlHintTooltip key={f.item} title={`${f.item}: ${f.error}`} side="top" align="start" block>
-              <p className="truncate font-mono text-[11px] text-warning">
+              <p className="truncate font-mono text-ui-2xs text-warning">
                 ✗ {f.item} — {f.error}
               </p>
             </ControlHintTooltip>
@@ -1528,7 +1531,7 @@ export function MavenScreen() {
         <h1 className="text-ui-base font-semibold text-foreground">{t('maven.title')}</h1>
         {env?.localRepository ? (
           <ControlHintTooltip title={env.localRepository} side="bottom" align="start">
-            <span className="hidden truncate font-mono text-[11px] text-foreground-subtlest md:inline">
+            <span className="hidden truncate font-mono text-ui-2xs text-foreground-subtlest md:inline">
               {t('maven.localRepo')}: {env.localRepository}
             </span>
           </ControlHintTooltip>

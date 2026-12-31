@@ -1,5 +1,6 @@
 import { AlertCircle, Binary, BookOpen, Code2, Eye, FileJson, Pencil, PencilOff, Save, ScrollText, ShieldCheck, Table, X } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import * as monaco from 'monaco-editor';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
@@ -26,6 +27,7 @@ import { ensureBashCompletion, registerBashHostModel } from '@/editor/bashLangua
 import { attachHtmlAutoInsert } from '@/editor/htmlAutoInsert';
 import { attachFindReplaceCommands, handleEditorKeyDownCapture } from '@/editor/findReplace';
 import { cn } from '@/lib/utils';
+import { monacoFontSize } from '@/lib/uiFont';
 
 /**
  * SFTP 文件预览弹窗：Monaco 承载，默认只读，可一键切换编辑并保存回远端。
@@ -61,7 +63,7 @@ const PREVIEW_EDITOR_OPTIONS = {
   automaticLayout: true,
   fontFamily: 'var(--font-mono)',
   fontLigatures: true,
-  fontSize: 13,
+  fontSize: monacoFontSize(1),
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   // 预览场景对齐旧 <pre> 的 whitespace-pre-wrap 行为：长行折行
@@ -401,7 +403,28 @@ export function SftpFilePreviewModal(props: SftpFilePreviewModalProps) {
     onClose();
   }, [dirty, onClose]);
 
-  return (
+  // Escape 关闭（经 requestClose 走脏态确认；最新闭包存 ref 避免反复重挂监听）
+  const requestCloseRef = useRef(requestClose);
+  const pendingDiscardRef = useRef(pendingDiscard);
+  useEffect(() => {
+    requestCloseRef.current = requestClose;
+    pendingDiscardRef.current = pendingDiscard;
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      if (pendingDiscardRef.current) {
+        setPendingDiscard(null);
+        return;
+      }
+      requestCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -599,7 +622,16 @@ export function SftpFilePreviewModal(props: SftpFilePreviewModalProps) {
         </div>
 
         <div className="relative min-h-0 flex-1 h-full">
-          {isPdf && sessionId ? (
+          {isBinaryPreview && !sessionId ? (
+            // 二进制预览（PDF/图片/Excel/SQLite/JAR）需要会话句柄下载远端文件；
+            // 缺 sessionId 时明确提示，避免落到文本分支后永久转圈
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 bg-popover px-6 text-center">
+              <AlertCircle className="size-6 text-warning" />
+              <p className="max-w-full break-all text-ui-sm text-foreground-subtle">
+                {t('files.previewUnavailable')}
+              </p>
+            </div>
+          ) : isPdf && sessionId ? (
             // PDF：后端 PDFium 渲染成图，不走 Monaco（下载 → 渲染 → 翻页全链路
             // 自带进度与 Loading 反馈，见 PdfRemotePreview）
             <Suspense fallback={null}>
@@ -666,7 +698,11 @@ export function SftpFilePreviewModal(props: SftpFilePreviewModalProps) {
                     : 'block',
                 )}
               />
-              {baseline === null && !loadError && !isBinaryFile && !isLog ? (
+              {baseline === null &&
+              !loadError &&
+              !isBinaryFile &&
+              !isLog &&
+              !isBinaryPreview ? (
                 <div className="absolute inset-0 flex items-center justify-center bg-popover">
                   <Spinner className="size-5 text-foreground-subtle" />
                 </div>
@@ -755,6 +791,7 @@ export function SftpFilePreviewModal(props: SftpFilePreviewModalProps) {
           </div>
         ) : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

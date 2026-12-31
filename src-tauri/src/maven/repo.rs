@@ -209,6 +209,32 @@ pub struct ProxySpec {
     pub auth: Option<(String, String)>,
 }
 
+/// RFC 3986 路径段百分号编码（除 unreserved 字符外全部转义）
+fn encode_url_segment(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// 相对路径逐段编码后拼入仓库 URL（坐标已校验；此处再做 URL 层编码兜底）
+fn encode_rel_path(rel: &str) -> String {
+    rel.split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(encode_url_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// 仓库集合：查询按 `repos` 顺序严格 fallback。
 /// 全局唯一 reqwest::Client（连接池复用 HTTP/2 + TCP Keep-Alive，避免重复握手）；
 /// 仓库列表可后期替换（-f 模式两段式合成），Client 保持不变。
@@ -401,7 +427,7 @@ fn dir_of(g: &str, a: &str, v: &str) -> String {
         let repos = Arc::clone(&self.repos.read().unwrap_or_else(|e| e.into_inner()));
         let mut attempts = AttemptLog::default();
         for repo in repos.iter() {
-            let url = format!("{}/{}", repo.url.trim_end_matches('/'), rel);
+            let url = format!("{}/{}", repo.url.trim_end_matches('/'), encode_rel_path(rel));
             let mut attempt = 0usize;
             loop {
                 let mut req = self.client.get(&url);
@@ -536,6 +562,9 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
             packaging: "jar".to_string(),
             classifier: None,
         };
+        disk_coord
+            .validate()
+            .map_err(|e| Error::Other(format!("invalid coordinate {g}:{a}:{v}: {e}")))?;
         // LRU 命中（内存，共享 parent 高频场景消除重复读盘+净化+解析）
         if !is_snapshot(v) || !self.force_refresh() {
             let mut lru = self.raw_lru.write().unwrap_or_else(|e| e.into_inner());
@@ -555,7 +584,7 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
             }
         }
         let disk_ok = !(is_snapshot(v) && self.force_refresh());
-        let disk_pom_path = self.store.path(&disk_coord, "pom");
+        let disk_pom_path = self.store.try_path(&disk_coord, "pom").map_err(Error::Other)?;
         if disk_ok {
             if let Ok(bytes) = std::fs::read(&disk_pom_path) {
                 if !bytes.is_empty() {
@@ -580,8 +609,10 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
             }
             // 本地 Maven 仓库 (~/.m2/repository 或 settings.xml localRepository) 优先检查
             if let Some(local_store) = self.local_repo() {
-                let m2_pom_path = local_store.path(&disk_coord, "pom");
-                if m2_pom_path != disk_pom_path && m2_pom_path.exists() {
+                if let Ok(m2_pom_path) = local_store.try_path(&disk_coord, "pom")
+                    && m2_pom_path != disk_pom_path
+                    && m2_pom_path.exists()
+                {
                     if let Ok(bytes) = std::fs::read(&m2_pom_path) {
                         if !bytes.is_empty() {
                             if let Ok(parsed) = RawPom::parse(&String::from_utf8_lossy(&bytes)) {
@@ -661,6 +692,8 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
     ) -> Result<u64> {
         let ext = crate::maven::model::packaging_ext(&coord.packaging).to_string();
         let cls = coord.classifier.clone().unwrap_or_default();
+        // 先校验坐标并锁定存储目标路径（非法坐标不得发起远程请求/建目录）
+        let path = self.store.try_path(coord, &ext).map_err(Error::Other)?;
         let remote_name = self
             .remote_file_name(&coord.group, &coord.artifact, &coord.version, &ext, &cls)
             .await;
@@ -669,7 +702,6 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
             Self::dir_of(&coord.group, &coord.artifact, &coord.version)
         );
         // 临时文件（唯一序号）与目标
-        let path = self.store.path(coord, &ext);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| Error::Other(format!("mkdir: {e}")))?;
         }
@@ -681,7 +713,7 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
         let repos = Arc::clone(&self.repos.read().unwrap_or_else(|e| e.into_inner()));
         let mut attempts = AttemptLog::default();
         'outer: for repo in repos.iter() {
-            let url = format!("{}/{}", repo.url.trim_end_matches('/'), rel);
+            let url = format!("{}/{}", repo.url.trim_end_matches('/'), encode_rel_path(&rel));
             let mut attempt = 0usize;
             loop {
                 let mut req = self.client.get(&url);
@@ -716,7 +748,7 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
                                     let mut attempts = 0u32;
                                     // 单仓优先（产物来自当前仓），失败即 None（=通过）
                                     if let Some(repo) = repos.first() {
-                                        let url = format!("{}/{}", repo.url.trim_end_matches('/'), sha_rel);
+                                        let url = format!("{}/{}", repo.url.trim_end_matches('/'), encode_rel_path(&sha_rel));
                                         loop {
                                             let mut req = client.get(&url);
                                             if let Some((u, p)) = &repo.auth {
@@ -837,7 +869,10 @@ fn raw_lru_put(&self, key: Gav, pom: Arc<RawPom>) {
     /// 写入本地存储（原子写）：临时文件带全局唯一序号——并发任务同时落盘同一坐标时
     /// 各写各的 .part，避免固定名 .part 被交错写入产生损坏文件；rename 原子替换。
     pub fn write_store(&self, coord: &Coordinate, file_ext: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let path = self.store.path(coord, file_ext);
+        let path = self
+            .store
+            .try_path(coord, file_ext)
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

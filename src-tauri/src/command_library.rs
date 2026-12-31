@@ -537,6 +537,8 @@ const VTCD_HEADER_LEN: usize = 12;
 const VTCD_DIGEST_LEN: usize = 32;
 /// flags bit0：payload 为 deflate 压缩（本版本恒为 1）。
 const VTCD_FLAG_DEFLATE: u16 = 1;
+/// 解压后 JSON 体积上限（防 deflate 炸弹耗尽内存）
+const MAX_VTCD_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// `command_export_file` 的返回。
 #[derive(Debug, Clone, Serialize)]
@@ -680,11 +682,18 @@ fn decode_vtcmd(bytes: &[u8]) -> Result<String, String> {
         return Err("文件校验失败，可能已损坏".to_string());
     }
 
-    let mut decoder = ZlibDecoder::new(payload);
+    let decoder = ZlibDecoder::new(payload);
     let mut json_bytes = Vec::new();
     decoder
+        .take(MAX_VTCD_DECOMPRESSED_BYTES + 1)
         .read_to_end(&mut json_bytes)
         .map_err(|e| format!("解压失败: {e}"))?;
+    if json_bytes.len() as u64 > MAX_VTCD_DECOMPRESSED_BYTES {
+        return Err(format!(
+            "解压后内容超过 {} MB 上限，拒绝导入",
+            MAX_VTCD_DECOMPRESSED_BYTES / (1024 * 1024)
+        ));
+    }
     String::from_utf8(json_bytes).map_err(|_| "文件不是有效的 UTF-8 JSON".to_string())
 }
 

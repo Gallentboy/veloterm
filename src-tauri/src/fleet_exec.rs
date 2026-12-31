@@ -23,7 +23,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::sftp::manager::{resolve_host_chain, sftp_exec_capture_status};
+use crate::sftp::manager::{resolve_host_chain, sftp_exec_capture_status_limited};
 use crate::terminal::ssh::client::{connect_ssh_chain_headless, Connection};
 use crate::terminal::ssh::known_hosts::KnownHosts;
 
@@ -72,10 +72,23 @@ pub struct FleetExecSummary {
     pub cancelled: bool,
 }
 
-/// 一次运行的控制句柄
+/// 一次运行的控制句柄：取消用 watch 广播当前值（任务侧 wait 先查当前值，
+/// 避免 Notify::notify_waiters 与注册之间丢唤醒）。
 struct FleetRun {
-    cancel: Arc<tokio::sync::Notify>,
+    cancel: tokio::sync::watch::Sender<bool>,
     cancelled: Arc<AtomicBool>,
+}
+
+/// 等待取消广播：先检查当前值（已取消立即返回），再等待变化。
+async fn wait_cancelled(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 /// 运行表（tauri manage）：runId 前端生成（时间戳 + 序号），运行结束
@@ -114,8 +127,17 @@ fn truncate_output(raw: &str) -> (String, bool) {
     )
 }
 
+/// 后台任务守卫：任何出口（含 select 取消导致 future 被 drop）都中止任务
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// 单主机执行：解析链 → 无头建连 → 排空事件通道 → exec 收输出与退出码
-/// → 断开。连接与所有句柄随函数返回 Drop（drainer 显式 abort）。
+/// → 断开。连接与所有句柄随函数返回 Drop（drainer 由守卫保证 abort）。
 async fn exec_on_host(
     host_id: usize,
     command: &str,
@@ -127,11 +149,19 @@ async fn exec_on_host(
         .map_err(|e| format!("连接失败：{e}"))?;
     let Connection(handle, mut handler_rx) = connection;
     // 排空 ClientHandlerEvent（russh 状态机要求有人消费；SFTP 同型）
-    let drainer = tokio::spawn(async move {
+    let drainer = AbortOnDrop(tokio::spawn(async move {
         while let Some(_event) = handler_rx.recv().await {}
-    });
-    let result = sftp_exec_capture_status(&handle, command, timeout_secs).await;
-    drainer.abort();
+    }));
+    // 读取时即封顶（256KB + 4 字节：让 truncate_output 的超限判定必命中）
+    let result = sftp_exec_capture_status_limited(
+        &handle,
+        command,
+        timeout_secs,
+        OUTPUT_LIMIT_BYTES + 4,
+    )
+    .await
+    .map(|(output, exit_code, _truncated)| (output, exit_code));
+    drop(drainer);
     let _ = handle
         .disconnect(russh::Disconnect::ByApplication, "batch done", "en")
         .await;
@@ -165,8 +195,9 @@ pub async fn fleet_exec_run(
     let timeout_secs = timeout_secs.unwrap_or(30).clamp(1, 600);
     let concurrency = concurrency.unwrap_or(8).clamp(1, 32);
 
+    let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
     let run = Arc::new(FleetRun {
-        cancel: Arc::new(tokio::sync::Notify::new()),
+        cancel: cancel_tx,
         cancelled: Arc::new(AtomicBool::new(false)),
     });
     state
@@ -189,15 +220,16 @@ pub async fn fleet_exec_run(
         let on_event = on_event.clone();
         let command = command.clone();
         tasks.push(tokio::spawn(async move {
+            let mut cancel_rx = run.cancel.subscribe();
             // 并发闸门：排队中也响应取消（select 竞争 permit 与 cancel）
             let permit = tokio::select! {
-                _ = run.cancel.notified() => {
+                _ = wait_cancelled(&mut cancel_rx) => {
                     return (host_id, false, true);
                 }
                 permit = semaphore.acquire() => permit,
             };
             let _permit = permit;
-            if run.cancelled.load(Ordering::Relaxed) {
+            if run.cancelled.load(Ordering::Relaxed) || *cancel_rx.borrow() {
                 return (host_id, false, true);
             }
             let _ = on_event.send(FleetExecEvent::HostStart { host_id });
@@ -205,7 +237,7 @@ pub async fn fleet_exec_run(
             // 执行期取消：select 打断 in-flight 的连接/exec（future 被 drop，
             // 连接句柄随之断开，远端命令终止）
             let outcome = tokio::select! {
-                _ = run.cancel.notified() => Err("已取消".to_string()),
+                _ = wait_cancelled(&mut cancel_rx) => Err("已取消".to_string()),
                 result = exec_on_host(host_id, &command, timeout_secs) => result,
             };
             let elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -273,7 +305,8 @@ pub async fn fleet_exec_cancel(
     match run {
         Some(run) => {
             run.cancelled.store(true, Ordering::Relaxed);
-            run.cancel.notify_waiters();
+            // watch 保存最新值：晚注册的等待者也能立即看到取消
+            let _ = run.cancel.send_replace(true);
             Ok(true)
         }
         None => Ok(false),

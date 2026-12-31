@@ -306,15 +306,21 @@ pub async fn backup_export_encrypted(
     password: String,
     pool: State<'_, DbPool>,
 ) -> Result<BackupSummary, String> {
-    let conn = pool.get().map_err(|e| format!("Failed to open DB: {e}"))?;
-    let payload = export_tables_from_conn(&conn)?;
-    let summary = summarize_payload(&payload);
-    let json = serde_json::to_vec(&payload).map_err(|e| format!("Serialize backup failed: {e}"))?;
-    let encrypted = encrypt_bytes(&json, &password)?;
-    tokio::fs::write(Path::new(&dest_path), &encrypted)
-        .await
-        .map_err(|e| format!("Failed to write backup file: {e}"))?;
-    Ok(summary)
+    let pool = pool.inner().clone();
+    // SQLite 全表导出 + PBKDF2(100k) + AES-GCM + 写盘均为阻塞重活，放阻塞线程池
+    tokio::task::spawn_blocking(move || -> Result<BackupSummary, String> {
+        let conn = pool.get().map_err(|e| format!("Failed to open DB: {e}"))?;
+        let payload = export_tables_from_conn(&conn)?;
+        let summary = summarize_payload(&payload);
+        let json = serde_json::to_vec(&payload)
+            .map_err(|e| format!("Serialize backup failed: {e}"))?;
+        let encrypted = encrypt_bytes(&json, &password)?;
+        std::fs::write(Path::new(&dest_path), &encrypted)
+            .map_err(|e| format!("Failed to write backup file: {e}"))?;
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -322,13 +328,16 @@ pub async fn backup_inspect_encrypted(
     src_path: String,
     password: String,
 ) -> Result<BackupSummary, String> {
-    let blob = tokio::fs::read(Path::new(&src_path))
-        .await
-        .map_err(|e| format!("Failed to read backup file: {e}"))?;
-    let plaintext = decrypt_bytes(&blob, &password)?;
-    let payload: BackupPayload = serde_json::from_slice(&plaintext)
-        .map_err(|e| format!("Invalid backup payload JSON: {e}"))?;
-    Ok(summarize_payload(&payload))
+    tokio::task::spawn_blocking(move || -> Result<BackupSummary, String> {
+        let blob = std::fs::read(Path::new(&src_path))
+            .map_err(|e| format!("Failed to read backup file: {e}"))?;
+        let plaintext = decrypt_bytes(&blob, &password)?;
+        let payload: BackupPayload = serde_json::from_slice(&plaintext)
+            .map_err(|e| format!("Invalid backup payload JSON: {e}"))?;
+        Ok(summarize_payload(&payload))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -338,15 +347,20 @@ pub async fn backup_import_encrypted(
     replace_existing: bool,
     pool: State<'_, DbPool>,
 ) -> Result<BackupSummary, String> {
-    let blob = tokio::fs::read(Path::new(&src_path))
-        .await
-        .map_err(|e| format!("Failed to read backup file: {e}"))?;
-    let plaintext = decrypt_bytes(&blob, &password)?;
-    let payload: BackupPayload = serde_json::from_slice(&plaintext)
-        .map_err(|e| format!("Invalid backup payload JSON: {e}"))?;
-    let mut conn = pool.get().map_err(|e| format!("Failed to open DB: {e}"))?;
-    import_payload_into_conn(&mut conn, &payload, replace_existing)?;
-    Ok(summarize_payload(&payload))
+    let pool = pool.inner().clone();
+    // 读盘 + PBKDF2(100k) 解密 + rusqlite 全量导入事务均为阻塞重活，放阻塞线程池
+    tokio::task::spawn_blocking(move || -> Result<BackupSummary, String> {
+        let blob = std::fs::read(Path::new(&src_path))
+            .map_err(|e| format!("Failed to read backup file: {e}"))?;
+        let plaintext = decrypt_bytes(&blob, &password)?;
+        let payload: BackupPayload = serde_json::from_slice(&plaintext)
+            .map_err(|e| format!("Invalid backup payload JSON: {e}"))?;
+        let mut conn = pool.get().map_err(|e| format!("Failed to open DB: {e}"))?;
+        import_payload_into_conn(&mut conn, &payload, replace_existing)?;
+        Ok(summarize_payload(&payload))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

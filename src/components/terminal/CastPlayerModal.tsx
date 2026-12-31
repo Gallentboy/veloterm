@@ -22,6 +22,7 @@ import { RangeSlider } from '@/components/ui/RangeSlider';
 import { Spinner } from '@/components/ui/spinner';
 import { writeClipboardText } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
+import { monacoFontSize } from '@/lib/uiFont';
 import { exportCastFile, exportGifFile, exportLogFile, exportMp4File } from '@/terminal/castExport';
 import { CastPlayer, parseCastEvents, type CastPlayerState } from '@/terminal/castPlayer';
 import type { CastRecording } from '@/terminal/castRecorder';
@@ -72,7 +73,7 @@ export function CastPlayerModal({ recording, onClose }: CastPlayerModalProps) {
       rows: recording.header.height,
       // 与主终端同参（TerminalSession 默认 13；后端不回填 profile 字段，
       // 主终端实际生效的即是这套默认值）——现感需与真终端一致
-      fontSize: 13,
+      fontSize: monacoFontSize(1),
       fontFamily: PLAYER_FONT_FAMILY,
       cursorBlink: false,
       scrollback: PLAYER_SCROLLBACK_LINES,

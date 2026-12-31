@@ -152,14 +152,21 @@ export const ExcelPreview = memo(function ExcelPreview({
   const displayHeaders = useMemo(() => {
     if (!sheetData) return [];
     if (sheetData.headers && sheetData.headers.length > 0) {
-      return sheetData.headers.map((h, idx) => (h && h.trim()) || `Col ${idx + 1}`);
+      return sheetData.headers.map(
+        (h, idx) =>
+          (h && h.trim()) ||
+          t('files.colFallback', '列 {{index}}', { index: idx + 1 }),
+      );
     }
-    const maxCols = Math.max(
-      sheetData.totalCols || 0,
-      ...(sheetData.rows || []).map((r) => r.length),
+    // 逐行循环求最大列数：大表下 Math.max(...array) 展开参数会触发调用栈溢出
+    let maxCols = sheetData.totalCols || 0;
+    for (const row of sheetData.rows || []) {
+      if (row.length > maxCols) maxCols = row.length;
+    }
+    return Array.from({ length: maxCols }, (_, idx) =>
+      t('files.colFallback', '列 {{index}}', { index: idx + 1 }),
     );
-    return Array.from({ length: maxCols }, (_, idx) => `Col ${idx + 1}`);
-  }, [sheetData]);
+  }, [sheetData, t]);
 
   const normalizedRows = useMemo(() => {
     if (!sheetData || !sheetData.rows) return [];
@@ -173,24 +180,26 @@ export const ExcelPreview = memo(function ExcelPreview({
   }, [sheetData, displayHeaders.length]);
 
   // 排序切换 (asc -> desc -> reset)
-  const toggleSort = useCallback((colIndex: number) => {
-    setSortCol((prevCol) => {
-      if (prevCol !== colIndex) {
+  const toggleSort = useCallback(
+    (colIndex: number) => {
+      if (sortCol !== colIndex) {
+        setSortCol(colIndex);
         setSortOrder('asc');
-        return colIndex;
+        return;
       }
       if (sortOrder === 'asc') {
         setSortOrder('desc');
-        return colIndex;
+        return;
       }
       if (sortOrder === 'desc') {
+        setSortCol(null);
         setSortOrder(null);
-        return null;
+        return;
       }
       setSortOrder('asc');
-      return colIndex;
-    });
-  }, [sortOrder]);
+    },
+    [sortCol, sortOrder],
+  );
 
   // 计算过滤与排序后的行列表
   const processedRows = useMemo(() => {

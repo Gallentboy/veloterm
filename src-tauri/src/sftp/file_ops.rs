@@ -92,6 +92,20 @@ pub(crate) fn sibling_temp_path(remote_path: &str) -> String {
     }
 }
 
+/// 断点续传临时文件路径：同目录确定性命名（同一目标跨重试/重连复用同一
+/// 临时文件，resume 偏移才能真正命中）。前缀沿用 `.veloterm.tmp.`，重连
+/// 时清理超龄孤儿断点（cleanup_stale_temp_files）同样覆盖它。
+pub(crate) fn sibling_resume_temp_path(remote_path: &str) -> String {
+    let base = remote_path.rsplit('/').next().unwrap_or(remote_path);
+    let name = if base.is_empty() { "resume" } else { base };
+    let temp_name = format!(".veloterm.tmp.{name}.part");
+    match remote_path.rsplit_once('/') {
+        Some(("", _)) => format!("/{temp_name}"),
+        Some((dir, _)) => format!("{dir}/{temp_name}"),
+        None => temp_name,
+    }
+}
+
 /// 提取远端 POSIX 路径的所在目录（纯字符串处理）。
 ///
 /// SFTP 远端路径恒以 `/` 分隔，**不能**用 `std::path::Path::parent()`——
@@ -167,15 +181,16 @@ pub async fn sftp_read_file(
         let Some(chunk) = probe.get_mut(probed..) else {
             break;
         };
-        let n = remote_file
-            .read(chunk)
-            .await
-            .map_err(|e| {
-                format!(
+        let n = match remote_file.read(chunk).await {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = remote_file.close().await;
+                return Err(format!(
                     "Failed to read remote file probe: {}",
                     dedup_sftp_status_text(&e.to_string())
-                )
-            })?;
+                ));
+            }
+        };
         if n == 0 {
             break;
         }
@@ -185,6 +200,7 @@ pub async fn sftp_read_file(
 
     let name = file_name_of(&remote_path);
     if !is_editable_text(Some(name), &probe) {
+        let _ = remote_file.close().await;
         return Err("不是可编辑的文本文件".to_string());
     }
 
@@ -193,15 +209,16 @@ pub async fn sftp_read_file(
     data.reserve((size as usize).saturating_sub(data.len()));
     let mut buffer = [0u8; 65536];
     loop {
-        let n = remote_file
-            .read(&mut buffer)
-            .await
-            .map_err(|e| {
-                format!(
+        let n = match remote_file.read(&mut buffer).await {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = remote_file.close().await;
+                return Err(format!(
                     "Failed to read remote file '{remote_path}': {}",
                     dedup_sftp_status_text(&e.to_string())
-                )
-            })?;
+                ));
+            }
+        };
         if n == 0 {
             break;
         }
@@ -209,6 +226,7 @@ pub async fn sftp_read_file(
             data.extend_from_slice(written);
         }
         if data.len() as u64 > MAX_EDITABLE_FILE_SIZE_BYTES {
+            let _ = remote_file.close().await;
             return Err("文件超过 5MB，不可编辑".to_string());
         }
     }
@@ -246,24 +264,23 @@ pub async fn sftp_write_file(
         .create(&temp_path)
         .await
         .map_err(|e| format!("Failed to create temp file '{temp_path}': {}", sftp_error_message(e)))?;
-    temp_file
-        .write_all(content.as_bytes())
-        .await
-        .map_err(|e| {
-            format!(
-                "Failed to write temp file '{temp_path}': {}",
-                dedup_sftp_status_text(&e.to_string())
-            )
-        })?;
-    temp_file
-        .shutdown()
-        .await
-        .map_err(|e| {
-            format!(
-                "Failed to flush temp file '{temp_path}': {}",
-                dedup_sftp_status_text(&e.to_string())
-            )
-        })?;
+    if let Err(e) = temp_file.write_all(content.as_bytes()).await {
+        // 写失败不留孤儿临时文件（也不泄漏远端句柄）
+        let _ = temp_file.close().await;
+        let _ = client.remove_file(&temp_path).await;
+        return Err(format!(
+            "Failed to write temp file '{temp_path}': {}",
+            dedup_sftp_status_text(&e.to_string())
+        ));
+    }
+    if let Err(e) = temp_file.shutdown().await {
+        let _ = temp_file.close().await;
+        let _ = client.remove_file(&temp_path).await;
+        return Err(format!(
+            "Failed to flush temp file '{temp_path}': {}",
+            dedup_sftp_status_text(&e.to_string())
+        ));
+    }
 
     // 2. 尽力保留原文件权限（原文件不存在或 setstat 不受支持时忽略）
     if let Ok(origin_meta) = client.metadata(&remote_path).await

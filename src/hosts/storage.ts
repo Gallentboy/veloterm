@@ -3,20 +3,58 @@ import { JS_MAX_SAFE_INTEGER } from '@/utils/safeUsize';
 import type { GroupNode, HostNode, HostStoreData } from './types';
 
 const COLLAPSED_KEY = 'veloterm:groups:collapsed-ids';
+const HOST_ID_SEQ_KEY = 'veloterm:hosts:id-seq';
+const GROUP_ID_SEQ_KEY = 'veloterm:hosts:group-id-seq';
 
-/** 数字自增主键：取当前序列最大值 +1（对应后端 `usize`，到达 `JS_MAX_SAFE_INTEGER` 自动从 0 循环找空位） */
-export function nextId(records: Array<{ id: number }>): number {
-  const max = records.reduce((acc, record) => Math.max(acc, record.id), 0);
-  if (max < JS_MAX_SAFE_INTEGER) {
-    return max + 1;
+function readSeq(key: string): number {
+  try {
+    const raw = getDbKv(key);
+    const n = raw ? Number(raw) : 0;
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
   }
-  const used = new Set(records.map((r) => r.id));
-  for (let candidate = 0; candidate <= JS_MAX_SAFE_INTEGER; candidate += 1) {
-    if (!used.has(candidate)) {
-      return candidate;
+}
+
+function writeSeq(key: string, next: number): void {
+  try {
+    setDbKv(key, String(next));
+  } catch {
+    // 存储失败不阻断创建（下次按现有最大 id 继续推进）
+  }
+}
+
+/**
+ * 数字主键单调递增分配：序列持久化在 app_kv（SQLCipher/本地降级），
+ * 删除最高 id 后也不复用，避免历史引用（终端/SFTP 面板状态、
+ * `db_connections.ssh_host_id`、跳板机引用等）静默改指新记录。
+ * 旧数据无持久化序列时以现有最大 id + 1 初始化；到达 `JS_MAX_SAFE_INTEGER`
+ * 自动从 0 循环找空位（保留旧兜底语义）。
+ */
+export function nextId(records: Array<{ id: number }>, seqKey: string): number {
+  const max = records.reduce((acc, record) => Math.max(acc, record.id), 0);
+  const saved = readSeq(seqKey);
+  let candidate = Math.max(saved, max + 1);
+  if (candidate > JS_MAX_SAFE_INTEGER) {
+    const used = new Set(records.map((r) => r.id));
+    candidate = 0;
+    for (let i = 0; i <= JS_MAX_SAFE_INTEGER; i += 1) {
+      if (!used.has(i)) {
+        candidate = i;
+        break;
+      }
     }
   }
-  return 0;
+  writeSeq(seqKey, candidate + 1);
+  return candidate;
+}
+
+export function nextGroupId(groups: GroupNode[]): number {
+  return nextId(groups, GROUP_ID_SEQ_KEY);
+}
+
+export function nextHostId(hosts: HostNode[]): number {
+  return nextId(hosts, HOST_ID_SEQ_KEY);
 }
 
 export function loadHostStore(): HostStoreData {
@@ -46,14 +84,16 @@ export function childGroupsOf(groups: GroupNode[], parentId: number | null): Gro
   return groups.filter((group) => group.parentId === parentId);
 }
 
-/** id 及其全部后代分组 id（删除子树用） */
+/** id 及其全部后代分组 id（删除子树用；visited 防脏数据环路死循环） */
 export function subtreeIds(groups: GroupNode[], id: number): number[] {
   const result = [id];
+  const visited = new Set<number>([id]);
   const frontier = [id];
   while (frontier.length > 0) {
     const current = frontier.pop()!;
     for (const group of groups) {
-      if (group.parentId === current) {
+      if (group.parentId === current && !visited.has(group.id)) {
+        visited.add(group.id);
         result.push(group.id);
         frontier.push(group.id);
       }
@@ -71,8 +111,10 @@ export function groupPathOptions(
   const byId = new Map(groups.map((group) => [group.id, group]));
   const pathOf = (group: GroupNode): string => {
     const parts: string[] = [group.name];
+    const visited = new Set<number>([group.id]);
     let cursor = group.parentId != null ? byId.get(group.parentId) : undefined;
-    while (cursor) {
+    while (cursor && !visited.has(cursor.id)) {
+      visited.add(cursor.id);
       parts.unshift(cursor.name);
       cursor = cursor.parentId != null ? byId.get(cursor.parentId) : undefined;
     }

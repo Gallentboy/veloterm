@@ -38,6 +38,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
+import { controlClassName } from '@/components/hosts/formFields';
 import { DateTimePicker } from '@/components/ui/DateTimePicker';
 import { SelectMenu } from '@/components/ui/SelectMenu';
 import { JsScriptIcon } from '@/components/common/BrandIcons';
@@ -153,18 +154,40 @@ export function SchedulerScreen() {
     }
   }, [filterTaskId, filterStatus, page]);
 
+  // 最新 reload 回调存 ref：事件监听只按挂载注册一次，不随筛选/分页变化反复重注册
+  const reloadTasksRef = useRef(reloadTasks);
+  reloadTasksRef.current = reloadTasks;
+  const reloadHistoryRef = useRef(reloadHistory);
+  reloadHistoryRef.current = reloadHistory;
+
   // 初次加载与事件监听
   useEffect(() => {
-    void reloadTasks();
+    void reloadTasksRef.current();
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     void listenTaskEvent(() => {
-      void reloadTasks();
-      void reloadHistory();
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => unlisten?.();
-  }, [reloadTasks, reloadHistory]);
+      void reloadTasksRef.current();
+      void reloadHistoryRef.current();
+    })
+      .then((fn) => {
+        // StrictMode 挂载/清理竞态：listen 晚于清理返回时立即注销，避免监听器泄漏
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch((err) => {
+        console.error('[Scheduler] Failed to listen task events:', err);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+    // reload 回调经 ref 取最新，监听器只注册一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 历史参数变动时拉取历史
   useEffect(() => {
@@ -405,7 +428,7 @@ export function SchedulerScreen() {
                             title={task.webhookUrl ? `Webhook: ${task.webhookUrl}` : t('scheduler.badgeNotify')}
                             side="top"
                           >
-                            <span className="shrink-0 rounded bg-terminal-cyan/10 px-1.5 py-0.5 font-mono text-[10px] text-terminal-cyan border border-terminal-cyan/20 flex items-center gap-0.5 cursor-default">
+                            <span className="shrink-0 rounded bg-terminal-cyan/10 px-1.5 py-0.5 font-mono text-ui-xs text-terminal-cyan border border-terminal-cyan/20 flex items-center gap-0.5 cursor-default">
                               <Bell className="size-2.5" />
                               {t('scheduler.badgeNotify')}
                             </span>
@@ -416,14 +439,14 @@ export function SchedulerScreen() {
                             title={t('scheduler.badgeRetry', { count: task.maxRetries })}
                             side="top"
                           >
-                            <span className="shrink-0 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle border border-border/40 cursor-default">
+                            <span className="shrink-0 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle border border-border/40 cursor-default">
                               {t('scheduler.badgeRetry', { count: task.maxRetries })}
                             </span>
                           </ControlHintTooltip>
                         ) : null}
                         {task.envVars ? (
                           <ControlHintTooltip title={t('scheduler.envBadge')} side="top">
-                            <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary border border-primary/20 cursor-default">
+                            <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-ui-xs text-primary border border-primary/20 cursor-default">
                               ENV
                             </span>
                           </ControlHintTooltip>
@@ -437,7 +460,7 @@ export function SchedulerScreen() {
                             }
                             side="top"
                           >
-                            <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-warning border border-warning/20 cursor-default">
+                            <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-ui-xs font-medium text-warning border border-warning/20 cursor-default">
                               {task.concurrencyPolicy === 'skip'
                                 ? t('scheduler.badgeConcurrencySkip')
                                 : t('scheduler.badgeConcurrencyQueue')}
@@ -453,7 +476,7 @@ export function SchedulerScreen() {
                             }
                             side="top"
                           >
-                            <span className="shrink-0 rounded bg-info/10 px-1.5 py-0.5 text-[10px] font-medium text-info border border-info/20 cursor-default">
+                            <span className="shrink-0 rounded bg-info/10 px-1.5 py-0.5 text-ui-xs font-medium text-info border border-info/20 cursor-default">
                               {task.catchupWindowHours >= 4294967295
                                 ? t('scheduler.badgeCatchupAny')
                                 : t('scheduler.badgeCatchup', { hours: task.catchupWindowHours })}
@@ -465,7 +488,7 @@ export function SchedulerScreen() {
                             title={t('scheduler.fieldOnSuccessTask')}
                             side="top"
                           >
-                            <span className="shrink-0 rounded bg-terminal-green/10 px-1.5 py-0.5 text-[10px] font-medium text-terminal-green border border-terminal-green/20 cursor-default">
+                            <span className="shrink-0 rounded bg-terminal-green/10 px-1.5 py-0.5 text-ui-xs font-medium text-terminal-green border border-terminal-green/20 cursor-default">
                               {t('scheduler.badgeChainSuccess')}
                             </span>
                           </ControlHintTooltip>
@@ -475,7 +498,7 @@ export function SchedulerScreen() {
                             title={t('scheduler.fieldOnFailureTask')}
                             side="top"
                           >
-                            <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive border border-destructive/20 cursor-default">
+                            <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-ui-xs font-medium text-destructive border border-destructive/20 cursor-default">
                               {t('scheduler.badgeChainFailure')}
                             </span>
                           </ControlHintTooltip>
@@ -506,16 +529,18 @@ export function SchedulerScreen() {
                       <div className="mt-1 flex items-center gap-2 truncate font-mono text-ui-xs text-foreground-subtlest">
                         <span className="font-semibold text-foreground-subtle uppercase">
                           {task.taskType === 'js_script'
-                            ? 'JS'
+                            ? t('scheduler.shortJs', 'JS')
                             : task.taskType === 'ssh_command'
-                              ? `SSH (host #${task.hostId ?? '?'})`
-                              : 'LOCAL'}
+                              ? t('scheduler.sshHostBadge', 'SSH (主机 #{{id}})', {
+                                  id: task.hostId ?? '?',
+                                })
+                              : t('scheduler.shortLocal', '本地')}
                         </span>
                         <span>·</span>
                         <span className="truncate">{task.command}</span>
                       </div>
                       {/* 下方：上次执行时间 */}
-                      <div className="mt-1.5 flex items-center gap-1.5 font-mono text-[11px] text-foreground-subtle">
+                      <div className="mt-1.5 flex items-center gap-1.5 font-mono text-ui-2xs text-foreground-subtle">
                         <span className="text-foreground-subtlest">{t('scheduler.lastRunTime', '上次执行')}:</span>
                         <span className={cn('tabular-nums', task.lastRunAt ? 'text-foreground font-medium' : 'text-foreground-subtlest')}>
                           {formatTimestamp(task.lastRunAt)}
@@ -648,7 +673,7 @@ export function SchedulerScreen() {
                           ) : (
                             <span className="flex items-center gap-1 text-primary">
                               <Loader2 className="size-3 animate-spin" />
-                              running
+                              {t('scheduler.statusRunning')}
                             </span>
                           )}
                           <span className="flex-1" />
@@ -659,7 +684,7 @@ export function SchedulerScreen() {
                           ) : null}
                         </div>
                         {log.stdoutTail || log.stderrTail ? (
-                          <div className="max-h-48 overflow-y-auto bg-background px-3.5 py-2.5 scrollbar-slim font-mono text-[11px] leading-relaxed border-t border-border/30">
+                          <div className="max-h-48 overflow-y-auto bg-background px-3.5 py-2.5 scrollbar-slim font-mono text-ui-2xs leading-relaxed border-t border-border/30">
                             {log.stdoutTail ? (
                               <pre className="whitespace-pre-wrap break-all text-foreground">
                                 {log.stdoutTail}
@@ -677,7 +702,7 @@ export function SchedulerScreen() {
                             ) : null}
                           </div>
                         ) : (
-                          <div className="bg-background px-3.5 py-2 text-[11px] text-foreground-subtlest font-mono select-none border-t border-border/30">
+                          <div className="bg-background px-3.5 py-2 text-ui-2xs text-foreground-subtlest font-mono select-none border-t border-border/30">
                             {t('scheduler.noOutput')}
                           </div>
                         )}
@@ -712,7 +737,7 @@ export function SchedulerScreen() {
                       setPage(0);
                     }}
                     className="w-48"
-                    triggerClassName="h-8 rounded-md border-border/60 bg-background px-2.5 text-ui-xs hover:border-border"
+                    triggerClassName="h-8 rounded-md border-border bg-input px-2.5 text-ui-xs hover:border-border-hover"
                   />
                 </div>
 
@@ -734,7 +759,7 @@ export function SchedulerScreen() {
                       setPage(0);
                     }}
                     className="w-32"
-                    triggerClassName="h-8 rounded-md border-border/60 bg-background px-2.5 text-ui-xs hover:border-border"
+                    triggerClassName="h-8 rounded-md border-border bg-input px-2.5 text-ui-xs hover:border-border-hover"
                   />
                 </div>
               </div>
@@ -774,12 +799,12 @@ export function SchedulerScreen() {
                             <div className="font-semibold text-foreground text-ui-sm">
                               {item.taskName}
                             </div>
-                            <div className="text-[11px] text-foreground-subtlest font-mono">
+                            <div className="text-ui-2xs text-foreground-subtlest font-mono">
                               {item.taskType === 'js_script'
-                                ? 'JS'
+                                ? t('scheduler.shortJs', 'JS')
                                 : item.taskType === 'ssh_command'
-                                  ? 'SSH'
-                                  : 'LOCAL'}
+                                  ? t('scheduler.shortSsh', 'SSH')
+                                  : t('scheduler.shortLocal', '本地')}
                             </div>
                           </td>
                           <td className="px-4 py-3 max-w-[260px]">
@@ -804,14 +829,14 @@ export function SchedulerScreen() {
                               <span className="inline-flex items-center gap-1 rounded bg-terminal-green/10 px-2 py-0.5 font-medium text-terminal-green">
                                 <Check className="size-3" />
                                 {t('scheduler.statusSuccess')}
-                                <span className="font-mono text-[10px] opacity-80">(0)</span>
+                                <span className="font-mono text-ui-xs opacity-80">(0)</span>
                               </span>
                             ) : item.status === 'failed' ? (
                               <span className="inline-flex items-center gap-1 rounded bg-destructive/10 px-2 py-0.5 font-medium text-destructive">
                                 <X className="size-3" />
                                 {t('scheduler.statusFailed')}
                                 {item.exitCode != null ? (
-                                  <span className="font-mono text-[10px]">({item.exitCode})</span>
+                                  <span className="font-mono text-ui-xs">({item.exitCode})</span>
                                 ) : null}
                               </span>
                             ) : item.status === 'skipped_running' ? (
@@ -830,7 +855,7 @@ export function SchedulerScreen() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-7 px-2.5 text-xs text-primary hover:text-primary"
+                              className="h-7 px-2.5 text-ui-sm text-primary hover:text-primary"
                               onClick={() => setDetailItem(item)}
                             >
                               {t('scheduler.viewDetail')}
@@ -936,6 +961,20 @@ function HistoryDetailModal({
   const [copiedCommand, setCopiedCommand] = useState(false);
   const [expandCommand, setExpandCommand] = useState(false);
 
+  // Escape 关闭（对齐 Modal 交互约定；onClose 存 ref 避免每次渲染重绑监听）
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const fullOutput = [item.stdoutTail, item.stderrTail].filter(Boolean).join('\n') || '';
 
   const handleCopy = async () => {
@@ -967,7 +1006,7 @@ function HistoryDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -1029,12 +1068,12 @@ function HistoryDetailModal({
                 {item.taskType === 'js_script' ? (
                   <>
                     <JsScriptIcon className="size-3.5" />
-                    <span>JS</span>
+                    <span>{t('scheduler.shortJs', 'JS')}</span>
                   </>
                 ) : item.taskType === 'ssh_command' ? (
-                  'SSH'
+                  t('scheduler.shortSsh', 'SSH')
                 ) : (
-                  'LOCAL'
+                  t('scheduler.shortLocal', '本地')
                 )}
               </span>
             </div>
@@ -1052,7 +1091,7 @@ function HistoryDetailModal({
                     <button
                       type="button"
                       onClick={() => void handleCopyCommand()}
-                      className="flex items-center gap-1 text-[11px] text-foreground-subtle hover:text-foreground transition-colors cursor-pointer"
+                      className="flex items-center gap-1 text-ui-2xs text-foreground-subtle hover:text-foreground transition-colors cursor-pointer"
                       aria-label={t('scheduler.copyCode')}
                     >
                       {copiedCommand ? (
@@ -1067,7 +1106,7 @@ function HistoryDetailModal({
                     <button
                       type="button"
                       onClick={() => setExpandCommand(!expandCommand)}
-                      className="flex items-center gap-0.5 text-[11px] text-primary hover:text-primary transition-colors cursor-pointer"
+                      className="flex items-center gap-0.5 text-ui-2xs text-primary hover:text-primary transition-colors cursor-pointer"
                     >
                       {expandCommand ? (
                         <>
@@ -1085,10 +1124,10 @@ function HistoryDetailModal({
                 </div>
               </div>
               <div
-                className={cn(
-                  'rounded bg-background border border-border/40 p-2.5 font-mono text-[11px] text-foreground-subtle scrollbar-slim',
+                className={`${cn(
+                  'rounded bg-background border border-border/40 p-2.5 font-mono text-foreground-subtle scrollbar-slim',
                   expandCommand ? 'max-h-60 overflow-y-auto' : 'max-h-24 overflow-y-auto',
-                )}
+                )} text-ui-2xs`}
               >
                 <pre className="whitespace-pre-wrap break-all leading-relaxed">{item.command}</pre>
               </div>
@@ -1096,10 +1135,10 @@ function HistoryDetailModal({
           ) : null}
 
           {/* 输出控制台：背景色与当前主色一致，设置充足高度且可独立滚动 */}
-          <div className="flex-1 min-h-[220px] overflow-y-auto bg-background p-4 font-mono text-[12px] leading-relaxed scrollbar-slim">
+          <div className="flex-1 min-h-[220px] overflow-y-auto bg-background p-4 font-mono text-ui-sm leading-relaxed scrollbar-slim">
             {item.stdoutTail ? (
               <div className="mb-2">
-                <span className="text-[10px] font-bold text-foreground-subtlest uppercase select-none block mb-1">
+                <span className="text-ui-xs font-bold text-foreground-subtlest uppercase select-none block mb-1">
                   ── {t('scheduler.stdoutLabel')} ──
                 </span>
                 <pre className="whitespace-pre-wrap break-all text-foreground">
@@ -1109,7 +1148,7 @@ function HistoryDetailModal({
             ) : null}
             {item.stderrTail ? (
               <div>
-                <span className="text-[10px] font-bold text-destructive uppercase select-none block mb-1">
+                <span className="text-ui-xs font-bold text-destructive uppercase select-none block mb-1">
                   ── {t('scheduler.stderrLabel')} ──
                 </span>
                 <pre className="whitespace-pre-wrap break-all text-destructive">
@@ -1491,15 +1530,14 @@ function TaskForm({
     }
   };
 
-  const inputCls =
-    'h-8 w-full rounded-md border border-border/60 bg-background px-2.5 text-ui-sm text-foreground outline-none transition-colors focus:border-border placeholder:text-foreground-subtlest';
+  const inputCls = cn(controlClassName, 'px-2.5 text-ui-sm');
   const labelCls = 'mb-1 block text-ui-xs font-medium text-foreground-subtle';
 
   return (
     // 严格模态：遮罩层不关（点外面不关闭），只走保存/取消按钮——
     // 用户反馈编辑中的表单不能被误触关闭丢数据
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-4"
       role="dialog"
       aria-modal="true"
     >
@@ -1539,24 +1577,24 @@ function TaskForm({
                 <button
                   type="button"
                   onClick={() => setScheduleMode('cron')}
-                  className={cn(
-                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                  className={`${cn(
+                    'rounded px-2 py-0.5 font-medium transition-colors cursor-pointer',
                     scheduleMode === 'cron'
                       ? 'bg-surface text-primary shadow-xs'
                       : 'text-foreground-subtle hover:text-foreground',
-                  )}
+                  )} text-ui-2xs`}
                 >
                   {t('scheduler.modeCron')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setScheduleMode('once')}
-                  className={cn(
-                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                  className={`${cn(
+                    'rounded px-2 py-0.5 font-medium transition-colors cursor-pointer',
                     scheduleMode === 'once'
                       ? 'bg-surface text-primary shadow-xs'
                       : 'text-foreground-subtle hover:text-foreground',
-                  )}
+                  )} text-ui-2xs`}
                 >
                   {t('scheduler.modeOnce')}
                 </button>
@@ -1579,7 +1617,7 @@ function TaskForm({
                       <span>{cronDescription}</span>
                     </div>
                     {nextRuns.length > 0 ? (
-                      <div className="flex flex-col gap-0.5 mt-0.5 font-mono text-[11px] text-foreground-subtlest">
+                      <div className="flex flex-col gap-0.5 mt-0.5 font-mono text-ui-2xs text-foreground-subtlest">
                         <span className="text-foreground-subtle font-sans">{t('scheduler.cronNextRuns')}:</span>
                         {nextRuns.map((ts, idx) => (
                           <span key={idx}>▸ {formatTimestamp(ts)}</span>
@@ -1598,41 +1636,47 @@ function TaskForm({
                 <DateTimePicker
                   value={runAtStr}
                   onChange={setRunAtStr}
-                  className={cn(touched && runAtError && 'border-destructive/50')}
+                  className={cn(
+                    touched &&
+                      runAtError &&
+                      // 兼容 DateTimePicker 两种 className 落点：当前实现落在外层容器，
+                      // 后续 UI 修复若改为透传触发器按钮则直接命中同名边框色类
+                      'border-destructive/50 [&>button]:border-destructive/50',
+                  )}
                 />
                 <div className="flex flex-wrap gap-1.5 pt-0.5">
                   <button
                     type="button"
                     onClick={() => setQuickRunAt(5)}
-                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-[11px] text-foreground-subtle hover:text-foreground cursor-pointer"
+                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-ui-2xs text-foreground-subtle hover:text-foreground cursor-pointer"
                   >
                     {t('scheduler.quickIn5m')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setQuickRunAt(30)}
-                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-[11px] text-foreground-subtle hover:text-foreground cursor-pointer"
+                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-ui-2xs text-foreground-subtle hover:text-foreground cursor-pointer"
                   >
                     {t('scheduler.quickIn30m')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setQuickRunAt(60)}
-                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-[11px] text-foreground-subtle hover:text-foreground cursor-pointer"
+                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-ui-2xs text-foreground-subtle hover:text-foreground cursor-pointer"
                   >
                     {t('scheduler.quickIn1h')}
                   </button>
                   <button
                     type="button"
                     onClick={setTonightRunAt}
-                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-[11px] text-foreground-subtle hover:text-foreground cursor-pointer"
+                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-ui-2xs text-foreground-subtle hover:text-foreground cursor-pointer"
                   >
                     {t('scheduler.quickTonight')}
                   </button>
                   <button
                     type="button"
                     onClick={setTomorrowRunAt}
-                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-[11px] text-foreground-subtle hover:text-foreground cursor-pointer"
+                    className="rounded border border-border/50 bg-surface/50 px-2 py-0.5 text-ui-2xs text-foreground-subtle hover:text-foreground cursor-pointer"
                   >
                     {t('scheduler.quickTomorrow')}
                   </button>
@@ -1660,7 +1704,7 @@ function TaskForm({
                   className={cn(
                     'flex flex-1 items-center justify-center gap-1.5 rounded-md border px-2.5 py-1.5 text-ui-xs font-medium transition-colors',
                     taskType === value
-                      ? 'border-primary/40 bg-primary/10 font-semibold text-primary'
+                      ? 'border-border-hover bg-selected font-semibold text-foreground'
                       : 'border-border/60 text-foreground-subtle hover:bg-hover',
                   )}
                 >
@@ -1707,7 +1751,7 @@ function TaskForm({
                 <button
                   type="button"
                   onClick={() => setShowBatchEnv((v) => !v)}
-                  className="text-[11px] text-primary hover:underline cursor-pointer"
+                  className="text-ui-2xs text-primary hover:underline cursor-pointer"
                 >
                   {showBatchEnv ? t('scheduler.envModeTable') : t('scheduler.envModeBatch')}
                 </button>
@@ -1716,7 +1760,7 @@ function TaskForm({
                   onClick={() =>
                     setEnvList((prev) => [...prev, { id: crypto.randomUUID(), key: '', value: '' }])
                   }
-                  className="flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-[11px] text-foreground-subtle hover:text-foreground cursor-pointer border border-border/50"
+                  className="flex items-center gap-1 rounded bg-surface px-1.5 py-0.5 text-ui-2xs text-foreground-subtle hover:text-foreground cursor-pointer border border-border/50"
                 >
                   <Plus className="size-3" />
                   {t('scheduler.addEnv')}
@@ -1726,7 +1770,7 @@ function TaskForm({
 
             {showBatchEnv ? (
               <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-surface/20 p-2.5">
-                <div className="text-[11px] text-foreground-subtlest">
+                <div className="text-ui-2xs text-foreground-subtlest">
                   {t('scheduler.envBatchHint')}
                 </div>
                 <textarea
@@ -1775,7 +1819,7 @@ function TaskForm({
                         });
                       }}
                       onPaste={(e) => handleKeyPaste(e, idx)}
-                      placeholder="KEY (无需带 $)"
+                      placeholder={t('scheduler.envKeyPlaceholder', 'KEY (无需带 $)')}
                     />
                     <input
                       className={cn(inputCls, 'font-mono text-ui-xs flex-1 min-w-0')}
@@ -1813,7 +1857,7 @@ function TaskForm({
                 {t('scheduler.noEnvHint')}
               </div>
             ) : null}
-            <p className="mt-0.5 text-[11px] text-foreground-subtlest font-mono select-none">
+            <p className="mt-0.5 text-ui-2xs text-foreground-subtlest font-mono select-none">
               {t('scheduler.envKeyHint')}
             </p>
           </div>
@@ -1824,7 +1868,7 @@ function TaskForm({
                 className={inputCls}
                 value={workingDir}
                 onChange={(e) => setWorkingDir(e.target.value)}
-                placeholder="/tmp（可选）"
+                placeholder={t('scheduler.fieldWorkDirPlaceholder', '/tmp（可选）')}
               />
             </div>
           ) : taskType === 'ssh_command' ? (
@@ -1835,7 +1879,7 @@ function TaskForm({
                 type="number"
                 value={hostId}
                 onChange={(e) => setHostId(e.target.value)}
-                placeholder="1（主机列表的 id）"
+                placeholder={t('scheduler.fieldHostIdPlaceholder', '1（主机列表的 id）')}
               />
               {touched && sshHostError ? (
                 <p className="mt-1 text-ui-xs text-destructive">{sshHostError}</p>
@@ -1881,7 +1925,7 @@ function TaskForm({
                         className={cn(
                           'flex-1 rounded-md border px-2 py-1 text-ui-xs transition-colors cursor-pointer',
                           notifyOn === val
-                            ? 'border-primary/40 bg-primary/10 font-medium text-primary'
+                            ? 'border-border-hover bg-selected font-medium text-foreground'
                             : 'border-border/60 text-foreground-subtle hover:bg-hover',
                         )}
                       >
@@ -1962,7 +2006,7 @@ function TaskForm({
                   <div className="flex items-center justify-between mb-1.5">
                     <label className={labelCls}>{t('scheduler.fieldConcurrency')}</label>
                     <ControlHintTooltip title={t('scheduler.fieldConcurrencyTooltip')} side="left">
-                      <span className="text-[11px] text-foreground-subtlest cursor-help">ℹ️ {t('scheduler.concurrencyHelp')}</span>
+                      <span className="text-ui-2xs text-foreground-subtlest cursor-help">ℹ️ {t('scheduler.concurrencyHelp')}</span>
                     </ControlHintTooltip>
                   </div>
                   <SelectMenu
@@ -1981,7 +2025,7 @@ function TaskForm({
                   <div className="flex items-center justify-between mb-1.5">
                     <label className={labelCls}>{t('scheduler.fieldCatchup')}</label>
                     <ControlHintTooltip title={t('scheduler.fieldCatchupTooltip')} side="left">
-                      <span className="text-[11px] text-foreground-subtlest cursor-help">ℹ️ {t('scheduler.catchupHelp')}</span>
+                      <span className="text-ui-2xs text-foreground-subtlest cursor-help">ℹ️ {t('scheduler.catchupHelp')}</span>
                     </ControlHintTooltip>
                   </div>
                   <SelectMenu
@@ -2002,12 +2046,12 @@ function TaskForm({
                   <div className="flex items-center justify-between mb-2">
                     <label className={labelCls}>{t('scheduler.fieldTaskChaining')}</label>
                     <ControlHintTooltip title={t('scheduler.fieldTaskChainingTooltip')} side="left">
-                      <span className="text-[11px] text-foreground-subtlest cursor-help">ℹ️ {t('scheduler.chainHelp')}</span>
+                      <span className="text-ui-2xs text-foreground-subtlest cursor-help">ℹ️ {t('scheduler.chainHelp')}</span>
                     </ControlHintTooltip>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <span className="text-[11px] font-medium text-terminal-green block mb-1">
+                      <span className="text-ui-2xs font-medium text-terminal-green block mb-1">
                         {t('scheduler.fieldOnSuccessTask')}
                       </span>
                       <SelectMenu
@@ -2017,7 +2061,7 @@ function TaskForm({
                       />
                     </div>
                     <div>
-                      <span className="text-[11px] font-medium text-destructive block mb-1">
+                      <span className="text-ui-2xs font-medium text-destructive block mb-1">
                         {t('scheduler.fieldOnFailureTask')}
                       </span>
                       <SelectMenu
@@ -2027,7 +2071,7 @@ function TaskForm({
                       />
                     </div>
                   </div>
-                  <div className="mt-2 text-[10.5px] text-foreground-subtlest">
+                  <div className="mt-2 text-ui-xs text-foreground-subtlest">
                     {t('scheduler.chainEnvTip')}
                   </div>
                 </div>

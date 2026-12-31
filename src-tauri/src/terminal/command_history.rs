@@ -29,6 +29,8 @@ const MAX_SEQUENCE_BYTES: usize = 64 * 1024;
 const QUEUE_CAPACITY: usize = 1024;
 /// 写线程单批上限（一次事务的最多条数）
 const WRITE_BATCH_MAX: usize = 256;
+/// 历史表保留上限（条数）：入库事务内裁剪最旧记录，防止表无限增长
+const RETENTION_ROWS: i64 = 10_000;
 /// 采集开关的 kv 键（"0" = 关）。剥离永远执行，开关只控制是否入库
 const ENABLED_KV_KEY: &str = "command_history_enabled";
 
@@ -370,6 +372,19 @@ fn insert_batch(pool: &DbPool, batch: &[CommandRecord]) -> Result<(), String> {
             .map_err(|e| format!("insert: {e}"))?;
         }
     }
+    // 保留上限：同一事务内裁剪最旧记录，只保留 id 最大的 RETENTION_ROWS 条
+    let count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM command_history", [], |row| row.get(0))
+        .map_err(|e| format!("count: {e}"))?;
+    if count > RETENTION_ROWS {
+        tx.execute(
+            "DELETE FROM command_history WHERE id IN (
+                 SELECT id FROM command_history ORDER BY id DESC LIMIT -1 OFFSET ?1
+             )",
+            rusqlite::params![RETENTION_ROWS],
+        )
+        .map_err(|e| format!("prune: {e}"))?;
+    }
     tx.commit().map_err(|e| format!("commit: {e}"))
 }
 
@@ -408,11 +423,12 @@ pub fn init_enabled_from_db(pool: &DbPool) {
     }
 }
 
-/// 持久化开关到 kv（由命令层调用；写库失败不影响内存态）。
+/// 持久化开关到 kv（由命令层调用）：返回写库错误，调用方据此决定是否
+/// 切换内存态（先落库成功再 set_enabled，失败不产生内存/磁盘不一致）。
 /// 走 db::set_kv（app_kv.updated_at NOT NULL，裸 INSERT 漏该列会约束失败）
-pub fn persist_enabled(pool: &DbPool, enabled: bool) {
+pub fn persist_enabled(pool: &DbPool, enabled: bool) -> Result<(), String> {
     let value = if enabled { "1" } else { "0" };
-    let _ = crate::db::set_kv(pool, ENABLED_KV_KEY, value);
+    crate::db::set_kv(pool, ENABLED_KV_KEY, value)
 }
 
 // ===== 查询 / 清理（命令层调用） =====
@@ -427,6 +443,9 @@ pub fn list(
     offset: i64,
 ) -> Result<Vec<CommandHistoryEntry>, String> {
     let conn = pool.get().map_err(|e| format!("pool get: {e}"))?;
+    // local_only 时忽略 host_id（文档语义；否则同时要求 host_id = ? 与
+    // host_id IS NULL 恒无行）
+    let effective_host_id = if local_only { None } else { host_id };
     let mut stmt = conn
         .prepare(
             "SELECT id, host_id, session_id, command, exit_code, created_at FROM command_history
@@ -441,7 +460,7 @@ pub fn list(
     let local_flag = if local_only { 1 } else { 0 };
     let rows = stmt
         .query_map(
-            rusqlite::params![host_id, failed_flag, limit, offset, local_flag],
+            rusqlite::params![effective_host_id, failed_flag, limit, offset, local_flag],
             |row| {
                 Ok(CommandHistoryEntry {
                     id: row.get(0)?,
@@ -463,12 +482,14 @@ pub fn list(
     Ok(entries)
 }
 
-/// 清空（host_id = Some 清该主机；local_only = true 只清本地记录；两者均缺省清全部）
+/// 清空（host_id = Some 清该主机；local_only = true 只清本地记录，此时
+/// 忽略 host_id；两者均缺省清全部）
 pub fn clear(pool: &DbPool, host_id: Option<i64>, local_only: bool) -> Result<usize, String> {
     let conn = pool.get().map_err(|e| format!("pool get: {e}"))?;
+    let effective_host_id = if local_only { None } else { host_id };
     conn.execute(
         "DELETE FROM command_history WHERE (?1 IS NULL OR host_id = ?1) AND (?2 = 0 OR host_id IS NULL)",
-        rusqlite::params![host_id, if local_only { 1 } else { 0 }],
+        rusqlite::params![effective_host_id, if local_only { 1 } else { 0 }],
     )
     .map_err(|e| format!("delete: {e}"))
 }
@@ -679,5 +700,90 @@ mod tests {
         assert_eq!(split_first(b"a;b;c", b';'), Some((&b"a"[..], &b"b;c"[..])));
         assert_eq!(split_first(b";x", b';'), Some((&b""[..], &b"x"[..])));
         assert_eq!(split_first(b"abc", b';'), None);
+    }
+
+    /// 保留上限：超过 RETENTION_ROWS 后同一事务裁剪最旧记录（只留 id 最大的 cap 条）
+    #[test]
+    fn insert_batch_prunes_oldest_beyond_retention_cap() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "veloterm-cmd-history-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("history.db");
+        let manager = r2d2_sqlite::SqliteConnectionManager::file(db_path.as_path());
+        let pool: DbPool = r2d2::Pool::builder()
+            .max_size(2)
+            .build(manager)
+            .expect("建池应成功");
+        {
+            let conn = pool.get().expect("取连接应成功");
+            conn.execute_batch(
+                "CREATE TABLE command_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    host_id INTEGER,
+                    session_id INTEGER NOT NULL,
+                    command TEXT NOT NULL,
+                    exit_code INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );",
+            )
+            .expect("建表应成功");
+        }
+
+        let total = RETENTION_ROWS as usize + 5;
+        let batch: Vec<CommandRecord> = (0..total)
+            .map(|i| CommandRecord {
+                host_id: None,
+                session_id: 1,
+                command: format!("cmd-{i}"),
+                exit_code: 0,
+                created_at: i as i64,
+            })
+            .collect();
+        insert_batch(&pool, &batch).expect("批量入库应成功");
+
+        let (count, min_id, max_id): (i64, i64, i64) = pool
+            .get()
+            .expect("取连接应成功")
+            .query_row(
+                "SELECT COUNT(*), MIN(id), MAX(id) FROM command_history",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("统计应成功");
+        assert_eq!(count, RETENTION_ROWS, "应裁剪到上限条数");
+        assert_eq!(min_id, 6, "最旧 5 条应被裁掉");
+        assert_eq!(max_id, total as i64, "最新记录保留");
+
+        // 继续追加：上限保持，窗口继续前移
+        let next_batch: Vec<CommandRecord> = (0..3)
+            .map(|i| CommandRecord {
+                host_id: None,
+                session_id: 1,
+                command: format!("next-{i}"),
+                exit_code: 0,
+                created_at: (total + i) as i64,
+            })
+            .collect();
+        insert_batch(&pool, &next_batch).expect("再次入库应成功");
+        let (count, min_id, max_id): (i64, i64, i64) = pool
+            .get()
+            .expect("取连接应成功")
+            .query_row(
+                "SELECT COUNT(*), MIN(id), MAX(id) FROM command_history",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("统计应成功");
+        assert_eq!(count, RETENTION_ROWS);
+        assert_eq!(min_id, 9);
+        assert_eq!(max_id, total as i64 + 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

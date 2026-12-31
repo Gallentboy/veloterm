@@ -3,6 +3,7 @@ import {
   copyRemoteFile,
   downloadRemoteFile,
   uploadLocalFile,
+  type TransferHandle,
   type TransferProgress,
 } from '@/services/sftpService';
 
@@ -94,6 +95,9 @@ class TransferQueue {
   private listeners = new Set<() => void>();
   private snapshot: TransferTask[] = [];
   private retryTimers = new Map<number, number>();
+  private dismissTimers = new Map<number, Set<number>>();
+  /** 每任务尝试代际：cancel/retry/完成时递增，阻止过期异步回调写回状态 */
+  private generations = new Map<number, number>();
 
   constructor() {
     try {
@@ -151,33 +155,82 @@ class TransferQueue {
     };
     this.tasks.set(id, task);
     this.order.push(id);
+    this.generations.set(id, 0);
     this.emit();
     this.schedule();
     return id;
   }
 
+  private generationOf(id: number): number {
+    return this.generations.get(id) ?? 0;
+  }
+
+  private bumpGeneration(id: number): number {
+    const next = this.generationOf(id) + 1;
+    this.generations.set(id, next);
+    return next;
+  }
+
+  /** 当前异步尝试是否仍是任务的最新活跃尝试 */
+  private isCurrentAttempt(task: TransferTask, generation: number): boolean {
+    return (
+      this.tasks.get(task.id) === task &&
+      task.status === 'active' &&
+      this.generationOf(task.id) === generation
+    );
+  }
+
+  private clearRetryTimer(id: number): void {
+    const timer = this.retryTimers.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      this.retryTimers.delete(id);
+    }
+  }
+
+  private clearDismissTimers(id: number): void {
+    const timers = this.dismissTimers.get(id);
+    if (!timers) return;
+    for (const timer of timers) {
+      window.clearTimeout(timer);
+    }
+    this.dismissTimers.delete(id);
+  }
+
+  private clearTaskTimers(id: number): void {
+    this.clearRetryTimer(id);
+    this.clearDismissTimers(id);
+  }
+
   cancelTask(id: number): void {
     const task = this.tasks.get(id);
     if (!task) return;
-    task.cancel?.();
-    if (task.status === 'queued' || task.status === 'active') {
-      task.status = 'canceled';
-      task.finishedAt = Date.now();
-      this.emit();
-      this.schedule();
+    if (task.status !== 'queued' && task.status !== 'active') return;
+    const cancel = task.cancel;
+    task.cancel = null;
+    task.status = 'canceled';
+    task.finishedAt = Date.now();
+    this.bumpGeneration(id);
+    this.clearRetryTimer(id);
+    try {
+      cancel?.();
+    } catch (error) {
+      console.warn('[transferQueue] cancel failed:', error);
     }
+    this.emit();
+    this.schedule();
   }
 
   retryTask(id: number): void {
     const task = this.tasks.get(id);
     if (!task || (task.status !== 'error' && task.status !== 'canceled')) return;
-    const timer = this.retryTimers.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      this.retryTimers.delete(id);
-    }
+    this.clearTaskTimers(id);
     task.status = 'queued';
     task.error = null;
+    task.dismissing = false;
+    task.finishedAt = null;
+    task.cancel = null;
+    this.bumpGeneration(id);
     // 保留已传字节数作为断点：start() 会把 transferred 作为 resumeOffset 传给后端续传，
     // 后端与目标端现存断点长度取 min 校正后从断点继续（断点丢失则自动全量重传）
     task.speedBps = 0;
@@ -189,6 +242,8 @@ class TransferQueue {
   clearFinished(): void {
     for (const [id, task] of this.tasks) {
       if (task.status === 'done' || task.status === 'canceled') {
+        this.clearTaskTimers(id);
+        this.generations.delete(id);
         this.tasks.delete(id);
         this.order = this.order.filter((oid) => oid !== id);
       }
@@ -198,6 +253,8 @@ class TransferQueue {
 
   removeTask(id: number): void {
     this.cancelTask(id);
+    this.clearTaskTimers(id);
+    this.generations.delete(id);
     this.tasks.delete(id);
     this.order = this.order.filter((oid) => oid !== id);
     this.emit();
@@ -218,7 +275,7 @@ class TransferQueue {
     for (const id of this.order) {
       if (started >= slots) break;
       const task = this.tasks.get(id);
-      if (task?.status === 'queued') {
+      if (task?.status === 'queued' && !this.retryTimers.has(id)) {
         void this.start(task);
         started++;
       }
@@ -226,19 +283,24 @@ class TransferQueue {
   }
 
   private async start(task: TransferTask): Promise<void> {
+    if (task.status !== 'queued') return;
     task.status = 'active';
     task.attempt += 1;
     task.startedAt = Date.now();
     task.finishedAt = null;
     task.error = null;
+    const generation = this.generationOf(task.id);
     this.emit();
 
     const speedLimit = this.settings.speedLimitBps;
     // 重试携带断点偏移：后端会与目标端现存断点长度取 min 后幂等续写，
     // 断点不存在（如已被清理）则自动退化为全量重传
     const resumeOffset = task.attempt > 1 ? task.transferred : 0;
+    const onProgress = (progress: TransferProgress) =>
+      this.onProgress(task.id, progress, generation);
+    let handle: TransferHandle | null = null;
     try {
-      const handle =
+      const acquired: TransferHandle =
         task.direction === 'copy'
           ? await copyRemoteFile(
               // 远端到远端复制：sessionId/remotePath 为源端，targetSessionId/targetRemotePath 为目标端
@@ -246,7 +308,7 @@ class TransferQueue {
               task.remotePath,
               task.targetSessionId ?? '',
               task.targetRemotePath ?? '',
-              (progress: TransferProgress) => this.onProgress(task.id, progress),
+              onProgress,
               speedLimit,
               resumeOffset,
             )
@@ -255,7 +317,7 @@ class TransferQueue {
                 task.sessionId,
                 task.localPath ?? '',
                 task.remotePath,
-                (progress: TransferProgress) => this.onProgress(task.id, progress),
+                onProgress,
                 speedLimit,
                 resumeOffset,
               )
@@ -263,34 +325,47 @@ class TransferQueue {
                 task.sessionId,
                 task.remotePath,
                 task.localPath ?? '',
-                (progress: TransferProgress) => this.onProgress(task.id, progress),
+                onProgress,
                 speedLimit,
                 resumeOffset,
               );
-      task.cancel = handle.cancel;
+      handle = acquired;
+      // 句柄到达前任务可能已被取消/重试：取消该句柄并退出，绝不把取消的任务写回 done
+      if (!this.isCurrentAttempt(task, generation)) {
+        try {
+          acquired.cancel();
+        } catch (error) {
+          console.warn('[transferQueue] cancel stale task failed:', error);
+        }
+        acquired.done.catch(() => undefined);
+        return;
+      }
+      task.cancel = acquired.cancel;
       this.emit();
-      await handle.done;
+      await acquired.done;
+      if (!this.isCurrentAttempt(task, generation)) return;
+      task.cancel = null;
       task.status = 'done';
       task.percent = 100;
       task.finishedAt = Date.now();
-      task.cancel = null;
+      this.bumpGeneration(task.id);
       this.emit();
-      task.onFinished?.(task);
-      // 完成 2 秒后淡出隐藏（期间用户手动清除也无冲突：移除带状态守卫）
-      const doneId = task.id;
-      window.setTimeout(() => {
-        const doneTask = this.tasks.get(doneId);
-        if (doneTask?.status !== 'done') return;
-        doneTask.dismissing = true;
-        this.emit();
-        window.setTimeout(() => {
-          if (this.tasks.get(doneId)?.status === 'done') {
-            this.removeTask(doneId);
-          }
-        }, DONE_DISMISS_FADE_MS);
-      }, DONE_AUTO_DISMISS_MS);
+      try {
+        task.onFinished?.(task);
+      } catch (error) {
+        console.warn('[transferQueue] onFinished callback failed:', error);
+      }
+      this.scheduleDismiss(task);
     } catch (error) {
+      // 过期尝试（取消/重试/被替换）不得覆盖当前任务状态
+      if (!this.isCurrentAttempt(task, generation)) {
+        if (handle && task.cancel === handle.cancel) {
+          task.cancel = null;
+        }
+        return;
+      }
       task.cancel = null;
+      this.bumpGeneration(task.id);
       const message = String(error);
       if (message.includes('cancelled by user')) {
         task.status = 'canceled';
@@ -299,6 +374,7 @@ class TransferQueue {
         // 自动重试：退回队列稍后重试
         task.status = 'queued';
         task.error = message;
+        this.clearRetryTimer(task.id);
         const timer = window.setTimeout(() => {
           this.retryTimers.delete(task.id);
           if (this.tasks.get(task.id)?.status === 'queued') {
@@ -317,9 +393,34 @@ class TransferQueue {
     }
   }
 
-  private onProgress(id: number, progress: TransferProgress): void {
+  /** 完成 2 秒后淡出隐藏（期间用户手动清除也无冲突：移除带状态守卫） */
+  private scheduleDismiss(task: TransferTask): void {
+    const doneId = task.id;
+    this.clearDismissTimers(doneId);
+    const timers = new Set<number>();
+    let firstTimer = 0;
+    firstTimer = window.setTimeout(() => {
+      timers.delete(firstTimer);
+      const doneTask = this.tasks.get(doneId);
+      if (doneTask?.status !== 'done') return;
+      doneTask.dismissing = true;
+      this.emit();
+      let secondTimer = 0;
+      secondTimer = window.setTimeout(() => {
+        timers.delete(secondTimer);
+        if (this.tasks.get(doneId)?.status === 'done') {
+          this.removeTask(doneId);
+        }
+      }, DONE_DISMISS_FADE_MS);
+      timers.add(secondTimer);
+    }, DONE_AUTO_DISMISS_MS);
+    timers.add(firstTimer);
+    this.dismissTimers.set(doneId, timers);
+  }
+
+  private onProgress(id: number, progress: TransferProgress, generation: number): void {
     const task = this.tasks.get(id);
-    if (!task || task.status !== 'active') return;
+    if (!task || task.status !== 'active' || this.generationOf(id) !== generation) return;
     task.transferred = Number(progress.transferred);
     task.totalBytes = Number(progress.total);
     task.speedBps = progress.speed_bps;

@@ -47,9 +47,10 @@ const THEME_OPTIONS: Array<{ value: Theme; icon: LucideIcon; labelKey: string }>
 const THEME_PRESET_OPTIONS: Array<{
   value: ThemePreset;
   label: string;
+  labelKey?: string;
   dotColor: string;
 }> = [
-  { value: 'default', label: 'Default (Zinc)', dotColor: '#71717a' },
+  { value: 'default', label: 'Default (Zinc)', labelKey: 'settings.themePresetDefault', dotColor: '#71717a' },
   { value: 'catppuccin', label: 'Catppuccin Mocha', dotColor: '#cba6f7' },
   { value: 'tokyo-night', label: 'Tokyo Night', dotColor: '#7aa2f7' },
   { value: 'nord', label: 'Nord', dotColor: '#88c0d0' },
@@ -196,7 +197,7 @@ export function SettingsScreen() {
                     className="size-2 rounded-full shrink-0"
                     style={{ backgroundColor: opt.dotColor }}
                   />
-                  <span>{opt.label}</span>
+                  <span>{opt.labelKey ? t(opt.labelKey, opt.label) : opt.label}</span>
                 </button>
               ))}
             </div>
@@ -244,7 +245,7 @@ export function SettingsScreen() {
           {aiProviders.map((p) => (
             <SettingRow
               key={p.id}
-              title={`${p.name}${p.isDefault ? ' · 默认' : ''}`}
+              title={`${p.name}${p.isDefault ? ` · ${t('settings.defaultTag', '默认')}` : ''}`}
               desc={`${p.providerType} · ${p.model} · ${t('ai.provider.keysCount', { count: p.apiKeys.length })}`}
             >
               <div className="flex items-center gap-1">

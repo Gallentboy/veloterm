@@ -1,5 +1,6 @@
 import { Ban, Check, Radio, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -21,21 +22,32 @@ export interface BroadcastCommandBarProps {
  * - ⌃C 中断向全部勾选目标并发发送 SIGINT，用于协同停住 top / ping / tail -f。
  */
 export function BroadcastCommandBar({ sessions, onClose }: BroadcastCommandBarProps) {
+  const { t } = useTranslation();
   const { transport, broadcastTargets, setBroadcastTargets } = useTerminalStore();
   const [isExecuting, setIsExecuting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
-  // 打开时默认全选一次（store 在关闭时已清空）；之后仅修剪已关闭的会话，
-  // 不把用户主动取消勾选产生的空集合重置回全选（空集合 = 联动暂停）
-  const initializedRef = useRef(false);
+  const clearFeedbackTimer = useCallback(() => {
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearFeedbackTimer();
+    };
+  }, [clearFeedbackTimer]);
+
+  // 默认全选在 TerminalProvider 首次打开联动时完成（跨控制条卸载/重挂保留用户勾选）；
+  // 这里只修剪已关闭的会话，不把用户主动取消勾选产生的空集合重置回全选（空集合 = 联动暂停）
   useEffect(() => {
     const activeIds = sessions.map((s) => s.id);
-    if (activeIds.length === 0) return;
-    if (!initializedRef.current) {
-      initializedRef.current = true;
-      setBroadcastTargets(activeIds);
-      return;
-    }
     const filtered = broadcastTargets.filter((id) => activeIds.includes(id));
     if (filtered.length !== broadcastTargets.length) {
       setBroadcastTargets(filtered);
@@ -64,15 +76,28 @@ export function BroadcastCommandBar({ sessions, onClose }: BroadcastCommandBarPr
       setIsExecuting(true);
       try {
         const result = await broadcastSignalToSessions(transport, broadcastTargets, signalByte);
-        setFeedback(`已向 ${result.successCount}/${result.sessionCount} 个终端发送 ${label}`);
-        setTimeout(() => setFeedback(null), 3000);
+        if (!mountedRef.current) return;
+        clearFeedbackTimer();
+        setFeedback(
+          t('terminal.broadcast.sent', '已向 {{success}}/{{total}} 个终端发送 {{signal}}', {
+            success: result.successCount,
+            total: result.sessionCount,
+            signal: label,
+          }),
+        );
+        feedbackTimerRef.current = window.setTimeout(() => {
+          feedbackTimerRef.current = null;
+          if (mountedRef.current) setFeedback(null);
+        }, 3000);
       } catch (err) {
-        setFeedback(`发送信号失败: ${String(err)}`);
+        if (!mountedRef.current) return;
+        clearFeedbackTimer();
+        setFeedback(t('terminal.broadcast.sendFailed', '发送信号失败: {{error}}', { error: String(err) }));
       } finally {
-        setIsExecuting(false);
+        if (mountedRef.current) setIsExecuting(false);
       }
     },
-    [broadcastTargets, isExecuting, transport],
+    [broadcastTargets, clearFeedbackTimer, isExecuting, t, transport],
   );
 
   const allSelected = broadcastTargets.length === sessions.length && sessions.length > 0;
@@ -81,7 +106,7 @@ export function BroadcastCommandBar({ sessions, onClose }: BroadcastCommandBarPr
   return (
     <div
       role="region"
-      aria-label="终端联动控制条"
+      aria-label={t('terminal.broadcast.barAria', '终端联动控制条')}
       className="relative shrink-0 border-t border-border/80 bg-background/95 backdrop-blur-md p-2.5 shadow-lg select-none z-30"
     >
       <div className="flex flex-wrap items-center gap-1.5 text-ui-xs">
@@ -89,7 +114,12 @@ export function BroadcastCommandBar({ sessions, onClose }: BroadcastCommandBarPr
           <Radio
             className={cn('size-3.5 text-primary', syncActive && 'animate-pulse')}
           />
-          <span>联动目标 ({broadcastTargets.length}/{sessions.length}):</span>
+          <span>
+            {t('terminal.broadcast.targets', '联动目标 ({{selected}}/{{total}}):', {
+              selected: broadcastTargets.length,
+              total: sessions.length,
+            })}
+          </span>
         </div>
 
         <button
@@ -103,12 +133,12 @@ export function BroadcastCommandBar({ sessions, onClose }: BroadcastCommandBarPr
           )}
         >
           {allSelected && <Check className="size-3" />}
-          <span>全部终端</span>
+          <span>{t('terminal.broadcast.allTerminals', '全部终端')}</span>
         </button>
 
         {sessions.map((session) => {
           const isChecked = broadcastTargets.includes(session.id);
-          const title = session.customTitle || session.shellLabel || '终端';
+          const title = session.customTitle || session.shellLabel || t('terminal.defaultTab');
           return (
             <button
               key={session.id}
@@ -134,12 +164,15 @@ export function BroadcastCommandBar({ sessions, onClose }: BroadcastCommandBarPr
         ) : (
           !syncActive && (
             <span className="ml-auto text-foreground-subtlest text-ui-xs">
-              勾选至少两个终端后，在任一终端输入即实时同步到其余终端
+              {t('terminal.broadcast.hint', '勾选至少两个终端后，在任一终端输入即实时同步到其余终端')}
             </span>
           )
         )}
 
-        <ControlHintTooltip title="向勾选的所有目标终端并发发送中断信号 (Ctrl+C)" side="bottom">
+        <ControlHintTooltip
+          title={t('terminal.broadcast.interruptHint', '向勾选的所有目标终端并发发送中断信号 (Ctrl+C)')}
+          side="bottom"
+        >
           <Button
             type="button"
             variant="outline"
@@ -149,18 +182,23 @@ export function BroadcastCommandBar({ sessions, onClose }: BroadcastCommandBarPr
             className="shrink-0 gap-1.5"
           >
             <Ban className="size-3.5" />
-            <span>⌃C 中断</span>
+            <span>{t('terminal.broadcast.interrupt', '⌃C 中断')}</span>
           </Button>
         </ControlHintTooltip>
 
-        <ControlHintTooltip title="关闭联动" shortcut="Esc" side="bottom" align="end">
+        <ControlHintTooltip
+          title={t('terminal.broadcast.close', '关闭联动')}
+          shortcut="Esc"
+          side="bottom"
+          align="end"
+        >
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             onClick={onClose}
             className="size-8 rounded-lg text-foreground-subtle hover:text-foreground shrink-0"
-            aria-label="关闭联动"
+            aria-label={t('terminal.broadcast.close', '关闭联动')}
           >
             <X className="size-4" />
           </Button>

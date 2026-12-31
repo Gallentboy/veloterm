@@ -93,11 +93,11 @@ function CommandCard({ record, onEdit, onRun, onDelete }: CommandCardProps) {
       <PlatformsBadge platforms={record.platforms} />
       {placeholders.length > 0 ? (
         <span className="shrink-0 text-ui-xs text-foreground-subtlest">
-          {placeholders.length}参
+          {t('commands.paramCount', '{{count}}参', { count: placeholders.length })}
         </span>
       ) : null}
       <span className="shrink-0 text-ui-xs text-foreground-subtlest select-none">
-        {record.usageCount > 0 ? `${record.usageCount}次` : ''}
+        {record.usageCount > 0 ? t('commands.usageCount', '{{count}}次', { count: record.usageCount }) : ''}
       </span>
 
       <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">

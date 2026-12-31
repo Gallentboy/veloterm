@@ -28,6 +28,7 @@ import { resolveLanguageIdWithContent } from '@/editor/languageMap';
 import { ensureExtendedLanguages } from '@/editor/languages';
 import { setupMonacoEnvironment } from '@/editor/monacoEnvironment';
 import { initMonacoTheme } from '@/editor/monacoTheme';
+import { monacoFontSize } from '@/lib/uiFont';
 import { cn } from '@/lib/utils';
 import { getDbKv, setDbKv } from '@/services/dbStorage';
 import {
@@ -136,7 +137,7 @@ function ToggleChip({ checked, label, title, onToggle }: ToggleChipProps) {
       className={cn(
         'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-ui-xs font-medium transition-colors select-none',
         checked
-          ? 'border-accent/50 bg-accent/15 text-foreground'
+          ? 'border-border-hover bg-selected text-foreground'
           : 'border-border/70 bg-surface/60 text-foreground-subtle hover:bg-hover hover:text-foreground',
       )}
     >
@@ -144,7 +145,7 @@ function ToggleChip({ checked, label, title, onToggle }: ToggleChipProps) {
         className={cn(
           'flex size-3.5 items-center justify-center rounded-[3px] border transition-colors',
           checked
-            ? 'border-accent bg-accent text-accent-foreground'
+            ? 'border-border-hover bg-selected text-foreground'
             : 'border-foreground-subtlest/50 bg-transparent',
         )}
       >
@@ -228,7 +229,7 @@ const SourceEditorPane = memo(function SourceEditorPane({
       language: lang,
       automaticLayout: true,
       fontFamily: 'var(--font-mono)',
-      fontSize: 13,
+      fontSize: monacoFontSize(1),
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       wordWrap: 'off',
@@ -299,7 +300,7 @@ const SourceEditorPane = memo(function SourceEditorPane({
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span
             className={cn(
-              'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold',
+              'shrink-0 rounded px-1.5 py-0.5 text-ui-xs font-semibold',
               badgeTone === 'original'
                 ? 'bg-terminal-red/12 text-terminal-red'
                 : 'bg-terminal-green/12 text-terminal-green',
@@ -522,7 +523,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
       ignoreTrimWhitespace: prefs.mode === 'text' ? prefs.textOptions.ignoreTrimWhitespace : false,
       automaticLayout: true,
       fontFamily: 'var(--font-mono)',
-      fontSize: 13,
+      fontSize: monacoFontSize(1),
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       wordWrap: 'off',
@@ -579,10 +580,17 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
       let added = 0;
       let removed = 0;
       for (const change of changes) {
-        if (change.modifiedEndLineNumber >= change.modifiedStartLineNumber) {
+        // 空区间（如纯删除行的 modified 侧）Monaco 以 endLineNumber=0 表示，须排除
+        if (
+          change.modifiedEndLineNumber !== 0 &&
+          change.modifiedEndLineNumber >= change.modifiedStartLineNumber
+        ) {
           added += change.modifiedEndLineNumber - change.modifiedStartLineNumber + 1;
         }
-        if (change.originalEndLineNumber >= change.originalStartLineNumber) {
+        if (
+          change.originalEndLineNumber !== 0 &&
+          change.originalEndLineNumber >= change.originalStartLineNumber
+        ) {
           removed += change.originalEndLineNumber - change.originalStartLineNumber + 1;
         }
       }
@@ -658,7 +666,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
               className={cn(
                 'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-ui-xs font-medium transition-colors',
                 viewStage === 'edit'
-                  ? 'bg-accent text-accent-foreground shadow-xs'
+                  ? 'bg-selected text-foreground shadow-xs'
                   : 'text-foreground-subtle hover:text-foreground',
               )}
             >
@@ -671,7 +679,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
               className={cn(
                 'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-ui-xs font-medium transition-colors',
                 viewStage === 'diff'
-                  ? 'bg-accent text-accent-foreground shadow-xs'
+                  ? 'bg-selected text-foreground shadow-xs'
                   : 'text-foreground-subtle hover:text-foreground',
               )}
             >
@@ -917,7 +925,7 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
 
               {diffStats ? (
                 diffStats.identical ? (
-                  <span className="shrink-0 rounded-full bg-terminal-green/12 px-2 py-0.5 text-[11px] font-medium text-terminal-green">
+                  <span className="shrink-0 rounded-full bg-terminal-green/12 px-2 py-0.5 text-ui-2xs font-medium text-terminal-green">
                     {t('files.diffNoChanges')}
                   </span>
                 ) : (
@@ -931,12 +939,12 @@ export const FileDiffScreen = memo(function FileDiffScreen() {
 
             <div className="flex shrink-0 items-center gap-2 text-ui-xs text-foreground-subtle">
               {semanticIgnoredSummary ? (
-                <span className="rounded-md bg-terminal-blue/10 px-2 py-0.5 text-[11px] text-terminal-blue">
+                <span className="rounded-md bg-terminal-blue/10 px-2 py-0.5 text-ui-2xs text-terminal-blue">
                   {semanticIgnoredSummary}
                 </span>
               ) : null}
               {prefs.mode === 'json' ? (
-                <span className="text-[11px] text-foreground-subtlest">
+                <span className="text-ui-2xs text-foreground-subtlest">
                   {t('fileDiff.jsonKeysSortedHint')}
                 </span>
               ) : null}

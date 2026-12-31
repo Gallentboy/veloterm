@@ -130,6 +130,47 @@ export function TerminalScreen({
   }, []);
   const activeRecordingOn = recordingBySession.has(activeSessionId);
 
+  // 会话关闭后修剪按会话索引的 UI 状态（尺寸/渲染器/录制态），避免长期运行泄漏；
+  // 关闭录制中的 Tab 不会走 TerminalSession 的 onRecordingChange(false)，这里同步摘除
+  useEffect(() => {
+    const activeIds = new Set(sessions.map((session) => session.id));
+    setSizesBySession((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((key) => activeIds.has(Number(key)))) return prev;
+      const next: Record<number, TerminalSize> = {};
+      for (const key of keys) {
+        const id = Number(key);
+        if (activeIds.has(id)) next[id] = prev[id]!;
+      }
+      return next;
+    });
+    setRendererBySession((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((key) => activeIds.has(Number(key)))) return prev;
+      const next: Record<number, 'webgl' | 'canvas2d' | 'dom'> = {};
+      for (const key of keys) {
+        const id = Number(key);
+        if (activeIds.has(id)) next[id] = prev[id]!;
+      }
+      return next;
+    });
+    setRecordingBySession((prev) => {
+      let changed = false;
+      for (const id of prev) {
+        if (!activeIds.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (activeIds.has(id)) next.add(id);
+      }
+      return next;
+    });
+  }, [sessions]);
+
   const handleSessionExit = useCallback(
     (sessionId: number, _exitCode: number) => {
       closeSession(sessionId);
@@ -268,10 +309,24 @@ export function TerminalScreen({
    *  颜色用语义 token（warning/success/foreground），亮暗两套值随主题自动切换 */
   const rendererBadge =
     activeRenderer === 'webgl'
-      ? { label: 'GPU', color: 'text-warning', title: `WebGL2 硬件加速 · ${webglRenderer}` }
+      ? {
+          label: 'GPU',
+          color: 'text-warning',
+          title: t('terminal.renderer.webglTitle', 'WebGL2 硬件加速 · {{renderer}}', {
+            renderer: webglRenderer,
+          }),
+        }
       : activeRenderer === 'canvas2d'
-        ? { label: '2D', color: 'text-success', title: 'Canvas 2D 渲染' }
-        : { label: '无加速', color: 'text-foreground', title: '无硬件加速 · DOM 渲染' };
+        ? {
+            label: '2D',
+            color: 'text-success',
+            title: t('terminal.renderer.canvas2dTitle', 'Canvas 2D 渲染'),
+          }
+        : {
+            label: t('terminal.renderer.softLabel', '无加速'),
+            color: 'text-foreground',
+            title: t('terminal.renderer.domTitle', '无硬件加速 · DOM 渲染'),
+          };
 
   return (
     <section
@@ -362,7 +417,7 @@ export function TerminalScreen({
                     className={cn(
                       'size-[13px]',
                       activeRecordingOn
-                        ? 'fill-red-500 text-red-500 animate-pulse'
+                        ? 'fill-destructive text-destructive animate-pulse'
                         : 'text-foreground',
                     )}
                     strokeWidth={2}
@@ -424,7 +479,15 @@ export function TerminalScreen({
           {/* 终端联动开关按钮 */}
           {sessions.length > 0 && (
             <ControlHintTooltip
-              title={isBroadcastActive ? `收起终端联动 (${shortcutLabel('B', { shift: true })})` : `开启多终端实时联动 (${shortcutLabel('B', { shift: true })})`}
+              title={
+                isBroadcastActive
+                  ? t('terminal.broadcast.collapseHint', '收起终端联动 ({{shortcut}})', {
+                      shortcut: shortcutLabel('B', { shift: true }),
+                    })
+                  : t('terminal.broadcast.expandHint', '开启多终端实时联动 ({{shortcut}})', {
+                      shortcut: shortcutLabel('B', { shift: true }),
+                    })
+              }
               side="bottom"
               align="end"
             >
@@ -434,15 +497,19 @@ export function TerminalScreen({
                 variant="ghost"
                 onClick={toggleBroadcast}
                 className={cn(
-                  'h-7 px-2 text-xs gap-1.5 rounded-lg border transition-colors',
+                  'h-7 px-2 text-ui-sm gap-1.5 rounded-lg border transition-colors',
                   isBroadcastActive
                     ? 'border-border bg-selected text-foreground hover:bg-selected'
                     : 'border-border/60 text-foreground-subtle hover:text-foreground hover:bg-hover'
                 )}
-                aria-label="终端联动"
+                aria-label={t('terminal.broadcast.toggleAria', '终端联动')}
               >
                 <Radio className={cn('size-3.5', isBroadcastActive && 'text-primary animate-pulse')} />
-                <span>{isBroadcastActive ? '联动中' : '联动'}</span>
+                <span>
+                  {isBroadcastActive
+                    ? t('terminal.broadcast.active', '联动中')
+                    : t('terminal.broadcast.inactive', '联动')}
+                </span>
               </Button>
             </ControlHintTooltip>
           )}
@@ -450,7 +517,15 @@ export function TerminalScreen({
           {/* 网格平铺视图 / 标签页视图切换按钮 */}
           {sessions.length > 0 && (
             <ControlHintTooltip
-              title={layoutMode === 'grid' ? `切换为标签页视图 (${shortcutLabel('G', { shift: true })})` : `切换为九宫格平铺视图 (${shortcutLabel('G', { shift: true })})`}
+              title={
+                layoutMode === 'grid'
+                  ? t('terminal.layout.toTabsHint', '切换为标签页视图 ({{shortcut}})', {
+                      shortcut: shortcutLabel('G', { shift: true }),
+                    })
+                  : t('terminal.layout.toGridHint', '切换为九宫格平铺视图 ({{shortcut}})', {
+                      shortcut: shortcutLabel('G', { shift: true }),
+                    })
+              }
               side="bottom"
               align="end"
             >
@@ -460,22 +535,22 @@ export function TerminalScreen({
                 variant="ghost"
                 onClick={toggleLayoutMode}
                 className={cn(
-                  'h-7 px-2 text-xs gap-1.5 rounded-lg border transition-colors',
+                  'h-7 px-2 text-ui-sm gap-1.5 rounded-lg border transition-colors',
                   layoutMode === 'grid'
                     ? 'border-border bg-selected text-foreground hover:bg-selected'
                     : 'border-border/60 text-foreground-subtle hover:text-foreground hover:bg-hover'
                 )}
-                aria-label="切换网格视图"
+                aria-label={t('terminal.layout.toggleAria', '切换网格视图')}
               >
                 {layoutMode === 'grid' ? (
                   <>
                     <LayoutGrid className="size-3.5" />
-                    <span>宫格</span>
+                    <span>{t('terminal.layout.grid', '宫格')}</span>
                   </>
                 ) : (
                   <>
                     <Grid2X2 className="size-3.5" />
-                    <span>宫格</span>
+                    <span>{t('terminal.layout.grid', '宫格')}</span>
                   </>
                 )}
               </Button>

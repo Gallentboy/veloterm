@@ -24,8 +24,9 @@
 //!
 //! # DLL 搜索路径
 //!
-//! 候选顺序（同目录 → 上级 lib/ → 上级）由共享模块 `crate::dll_paths` 统一
-//! 生成，三个 DLL 例外形态（goffi / qalc / nmap）同一套约定，依据见其文件头。
+//! 候选顺序（本级 lib/ → 上级 lib/ → 同目录平铺兜底）由共享模块
+//! `crate::dll_paths` 统一生成，三个 DLL 例外形态（goffi / qalc / nmap）
+//! 同一套约定，依据见其文件头。
 
 #[cfg(windows)]
 mod imp {
@@ -42,7 +43,8 @@ mod imp {
     /// 缓存的是库句柄（永不 FreeLibrary，见文件头注释），符号按命令解析。
     static GOFFI_LIB: OnceLock<Result<&'static Library, String>> = OnceLock::new();
 
-    /// DLL 候选路径（共享约定，见 crate::dll_paths）：同目录 → 上级 lib/ → 上级。
+    /// DLL 候选路径（共享约定，见 crate::dll_paths）：本级 lib/ → 上级 lib/
+    /// → 同目录平铺兜底。
     pub(super) fn candidates_for(exe: Option<&Path>) -> Vec<std::path::PathBuf> {
         crate::dll_paths::dll_candidates(exe, "veloterm_goffi.dll")
     }

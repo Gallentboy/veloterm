@@ -14,21 +14,28 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { readClipboardText, writeClipboardText } from '@/lib/clipboard';
 import { hasPrimaryModifier, shortcutLabel } from '@/lib/keyboard';
 import { isMacOS, platformKind } from '@/lib/platform';
 import { formatPathsForTerminal, type TerminalPathStyle } from '@/lib/shellPath';
 import { cn } from '@/lib/utils';
+import { monacoFontSize } from '@/lib/uiFont';
 import { useDismissOnOutsidePointer } from '@/hooks/useDismissOnOutsidePointer';
 import { useDropTarget } from '@/hooks/useDropTarget';
 import { highlightOutput, registerOutputLinkProvider } from '@/terminal/outputHighlight';
 import { onSshKind } from '@/services/sshLifecycle';
-import { restoreSessionSnapshot, saveSessionSnapshot } from '@/terminal/sessionSnapshot';
+import {
+  clearSessionSnapshot,
+  restoreSessionSnapshot,
+  saveSessionSnapshot,
+} from '@/terminal/sessionSnapshot';
 import { TerminalSearchBar } from '@/components/terminal/TerminalSearchBar';
 import { TerminalResourceBar } from '@/components/terminal/TerminalResourceBar';
 import { RecordingPill } from '@/components/terminal/RecordingPill';
@@ -82,6 +89,8 @@ const TERMINAL_SCROLLBACK_LINES = 2000;
 const HOOK_QUIET_MS = 500;
 /** 就绪钩子兜底上限：持续刷屏或无输出的异常场景下，限时后也按就绪处理 */
 const HOOK_MAX_WAIT_MS = 6000;
+/** 安全门检测硬超时（大于 safetyGuardService 的 10s 超时）：兜底防输入门永久冻结 */
+const SAFETY_GATE_HARD_TIMEOUT_MS = 15_000;
 
 type TerminalResizeReason = 'drag' | 'final' | 'visible' | 'init' | 'observer';
 
@@ -133,7 +142,7 @@ export interface TerminalSessionProps {
  * - 通过 `terminalSessionRegistry` 单例持有 `XTerm` + `FitAddon` + `WebglAddon` + `hostEl`；
  * - 兼容 React 19 `<StrictMode>` 双重挂载：卸载时仅 detach DOM、不中断进行中的异步 PTY 创建；
  * - 当前可见会话自动激活 `@xterm/addon-webgl`（含 LRU 上下文池管理与 `onContextLoss` 自动恢复）；
- * - 主题切换时同步更新配色并调用 `clearWebglTextureAtlas` 刷新 WebGL 字形纹理图集；
+ * - 主题切换由 `terminalSessionRegistry` 统一广播合并主题并清理 WebGL 字形纹理图集；
  * - 拖拽侧边栏时按 300ms 节流 `fit()` 与后端 `resize`，松手后立即 flush 最终尺寸；
  * - 所有 fit 触发源（ResizeObserver / 可见性 / 拖拽结束）统一合并到同一帧 RAF 执行一次，
  *   布局切换不再依赖多轮延时补偿重试；WebGL 渲染器延迟到空闲时机惰性挂载，
@@ -158,7 +167,7 @@ export function TerminalSession({
   resourceBarVisible = false,
   onRecordingChange,
 }: TerminalSessionProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -187,6 +196,8 @@ export function TerminalSession({
   useEffect(() => {
     const unlock = () => {
       zmodemLockRef.current = false;
+      const entry = terminalSessionRegistry.get(sessionId);
+      if (entry) entry.zmodemLocked = false;
       zmodemHintShownRef.current = false;
       setZmodemLocked(false);
       setZmodemHint(false);
@@ -203,6 +214,8 @@ export function TerminalSession({
     /** 传输期隐藏光标（幂等；与输入锁同步进入） */
     const lockAndHideCursor = () => {
       zmodemLockRef.current = true;
+      const entry = terminalSessionRegistry.get(sessionId);
+      if (entry) entry.zmodemLocked = true;
       setZmodemLocked(true);
       if (!zmodemCursorHiddenRef.current) {
         zmodemCursorHiddenRef.current = true;
@@ -210,8 +223,8 @@ export function TerminalSession({
       }
     };
     let disposed = false;
-    // 本会话当前是否处于传输中（组级锁：组内任一成员传输 → 全组锁输入）
-    let selfTransferring = false;
+    /** 当前活跃传输的会话键（`terminal-<id>`）：组内任一成员传输 → 全组锁输入 */
+    const activeTransfers = new Set<string>();
     const unlistenPromise = listen<{ sessionId: string; isFinished: boolean }>(
       'zmodem-progress',
       (event) => {
@@ -219,21 +232,39 @@ export function TerminalSession({
         // 后端事件带的是 terminalId；本组件的 sessionId 是前端编号，
         // 经 registry 的 entry.terminalId 对齐（两套独立计数）
         const myTerminalId = terminalSessionRegistry.getTerminalId(sessionId);
-        const mine = myTerminalId !== null && event.payload.sessionId === `terminal-${myTerminalId}`;
+        const myKey = myTerminalId !== null ? `terminal-${myTerminalId}` : null;
         const inGroup =
           broadcastTargetsRef.current.length > 1 &&
           broadcastTargetsRef.current.includes(sessionId);
-        // 组内其他成员的事件同样影响本会话的锁状态
-        if (!mine && !inGroup) return;
-        if (mine) selfTransferring = !event.payload.isFinished;
-        if (selfTransferring) {
+        // 允许的会话键：自身 + 联动组内所有已就绪成员
+        const allowedKeys = new Set<string>();
+        if (myKey) allowedKeys.add(myKey);
+        if (inGroup) {
+          for (const sid of broadcastTargetsRef.current) {
+            const targetTerminalId = terminalSessionRegistry.getTerminalId(sid);
+            if (targetTerminalId !== null) {
+              allowedKeys.add(`terminal-${targetTerminalId}`);
+            }
+          }
+        }
+        const eventKey = event.payload.sessionId;
+        if (!allowedKeys.has(eventKey)) return;
+        if (event.payload.isFinished) {
+          activeTransfers.delete(eventKey);
+        } else {
+          activeTransfers.add(eventKey);
+        }
+        // 组集合变化（离开联动组 / 会话关闭）后剔除不再属于本组的活跃项
+        for (const key of activeTransfers) {
+          if (!allowedKeys.has(key)) activeTransfers.delete(key);
+        }
+        if (activeTransfers.size > 0) {
           lockAndHideCursor();
           if (zmodemWatchdogRef.current !== null) {
             window.clearTimeout(zmodemWatchdogRef.current);
           }
           zmodemWatchdogRef.current = window.setTimeout(unlock, 10 * 60 * 1000);
-        } else if (mine) {
-          // 本会话结束：组内若还有其他传输，保持锁定（无法精确得知，保守解锁）
+        } else {
           unlock();
         }
       },
@@ -269,40 +300,68 @@ export function TerminalSession({
   const fontBadgeTimerRef = useRef<number | null>(null);
   // 终端搜索（Ctrl+F）：searchAddon 引用 + 打开态；registry.showSearch 经 openSearch 桥进入
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const isSearchOpenRef = useRef(isSearchOpen);
+  isSearchOpenRef.current = isSearchOpen;
   const searchAddonRef = useRef<SearchAddon | null>(null);
+  const openSearchBar = useCallback(() => {
+    isSearchOpenRef.current = true;
+    setIsSearchOpen(true);
+  }, []);
+  const closeSearchBar = useCallback(() => {
+    isSearchOpenRef.current = false;
+    setIsSearchOpen(false);
+  }, []);
 
   // ── 终端录制（Asciinema v2 .cast）──
   // 录制器实例存模块级 Map（castRecorder.ts），跨重挂载存活；这里只持 UI 状态。
   // recStopped：停止后胶囊以「已停止」形态保留为操作面板锚点，面板关闭或
   // 停止 3s 超时（RecordingPill 内自动淡出）即复位；上次录制右键菜单仍可回放。
-  // 初始态从模块级录制器取（录制器跨重挂载存活，UI 态不能凭空重置为 false）
-  const [recActive, setRecActive] = useState(() => getActiveRecorder(sessionId) != null);
-  const [recElapsedMs, setRecElapsedMs] = useState(0);
+  // 初始态从模块级录制器取（录制器跨重挂载存活，UI 态不能凭空重置为 false；
+  // 已停止的录制器已从 activeRecorders 移除，只有真正在录才算 active）
+  const [recActive, setRecActive] = useState(
+    () => getActiveRecorder(sessionId)?.isRecording === true,
+  );
+  const [recElapsedMs, setRecElapsedMs] = useState(
+    () => getActiveRecorder(sessionId)?.elapsedMs() ?? 0,
+  );
   const [recStopped, setRecStopped] = useState(false);
-  const [recHasLast, setRecHasLast] = useState(false);
+  const [recHasLast, setRecHasLast] = useState(
+    () => getLastRecording(sessionId) != null,
+  );
   const [playerRecording, setPlayerRecording] = useState<CastRecording | null>(null);
 
   // ── 生产环境安全拦截与视觉护罩 ──
-  const safetyTrackerRef = useRef(new SafetyInputTracker());
+  const safetyTrackerRef = useRef<SafetyInputTracker>(
+    terminalSessionRegistry.get(sessionId)?.safetyTracker ?? new SafetyInputTracker(),
+  );
   // 安全门：检测中/弹窗中冻结输入排队，杜绝「检测样本 ≠ 实际执行内容」
   // （旧实现只扣回车，检测/弹窗期间继续敲的字符先进 shell 行缓冲，
   // 确认后实际执行的命令与弹窗展示的不一致）
-  const safetyGateRef = useRef({ active: false, queue: [] as Uint8Array[] });
+  const safetyGateRef = useRef({
+    active: false,
+    queue: [] as Uint8Array[],
+    generation: 0,
+    timer: null as number | null,
+  });
   // 挂载作用域的冲刷/中止动作桥（组件级确认/取消回调经 ref 调用，避免过期闭包）
   const safetyGateFlushRef = useRef<() => void>(() => {});
   const safetyGateAbortRef = useRef<() => void>(() => {});
-  const osc133TrackerRef = useRef<Osc133TrackerState>({
-    hasOsc133: false,
-    commandStartX: 0,
-    commandStartY: 0,
-    inCommand: false,
-  });
+  const osc133TrackerRef = useRef<Osc133TrackerState>(
+    terminalSessionRegistry.get(sessionId)?.osc133Tracker ?? {
+      hasOsc133: false,
+      commandStartX: 0,
+      commandStartY: 0,
+      inCommand: false,
+    },
+  );
   const [safetyModal, setSafetyModal] = useState<{
     isOpen: boolean;
     command: string;
     inspectResult: SafetyInspectResult;
     /** 触发拦截的环境（发起端与联动目标的最严值，弹窗如实展示） */
     envLevel: 'prod' | 'staging';
+    /** 触发拦截的主机名（取最严环境对应的主机，而非固定当前终端主机） */
+    hostName: string;
   } | null>(null);
 
   const currentHost = hostId != null ? loadHostStore().hosts.find((h) => h.id === hostId) : undefined;
@@ -313,6 +372,8 @@ export function TerminalSession({
   // 环境级别/防护开关的实时值经 ref 传递
   const currentHostRef = useRef(currentHost);
   currentHostRef.current = currentHost;
+  const isSafetyShieldEnabledRef = useRef(isSafetyShieldEnabled);
+  isSafetyShieldEnabledRef.current = isSafetyShieldEnabled;
 
   const onShellLabelChangeRef = useRef(onShellLabelChange);
   const onSizeChangeRef = useRef(onSizeChange);
@@ -362,12 +423,17 @@ export function TerminalSession({
 
     pendingTerminalSizeRef.current = null;
     resizeInFlightRef.current = true;
+    const sentSize = { cols: pendingSize.cols, rows: pendingSize.rows };
 
     void transport
       .resize({
         id: terminalId,
-        cols: pendingSize.cols,
-        rows: pendingSize.rows,
+        cols: sentSize.cols,
+        rows: sentSize.rows,
+      })
+      .then(() => {
+        // 仅成功才记为「已发送尺寸」：失败时下次同尺寸 fit 会重试
+        lastSentTerminalSizeRef.current = sentSize;
       })
       .catch((error) => {
         console.warn('[TerminalSession] resize failed:', error);
@@ -395,7 +461,6 @@ export function TerminalSession({
       }
 
       pendingTerminalSizeRef.current = size;
-      lastSentTerminalSizeRef.current = size;
       flushTerminalResize();
     },
     [flushTerminalResize, sessionId],
@@ -639,6 +704,470 @@ export function TerminalSession({
     if (!el) return;
 
     const existingEntry = terminalSessionRegistry.get(sessionId);
+    let effectAlive = true;
+    let emptyRetryTimer: number | null = null;
+    let inputBinding: { dispose: () => void } | null = null;
+
+    // ── 挂载双分支共用：输入写入 / 安全门 / 快捷键绑定（闭包只引用本挂载实例的 refs）──
+    const writeInputAndMirror = (bytes: Uint8Array) => {
+      // ZMODEM 传输期：拦截一切用户输入（不写后端 → 协议流零污染）。
+      // 首次拦截给出可见提示，之后静默（避免连续敲键刷屏）。
+      if (zmodemLockRef.current) {
+        if (!zmodemHintShownRef.current) {
+          zmodemHintShownRef.current = true;
+          setZmodemHint(true);
+        }
+        return;
+      }
+      const tid = terminalIdRef.current ?? terminalSessionRegistry.getTerminalId(sessionId);
+      if (tid === null) return;
+      void transport.write({ id: tid, data: bytes }).catch((error) => {
+        console.warn('[TerminalSession] write input failed:', error);
+      });
+      const targets = broadcastTargetsRef.current;
+      if (targets.length > 1 && targets.includes(sessionId)) {
+        void mirrorInputToSessions(transport, targets, sessionId, bytes).catch((error) => {
+          console.warn('[TerminalSession] mirror input failed:', error);
+        });
+        // 输入镜像：其余联动目标终端同步滚回底部，消除分屏查看历史时的视口滞后
+        for (const sid of targets) {
+          if (sid !== sessionId) {
+            terminalSessionRegistry.get(sid)?.term.scrollToBottom();
+          }
+        }
+      }
+    };
+
+    // ── 安全门（Safety Gate）：回车扣留 → 双样本检测 → 冻结排队 / 放行 ──
+    // 双样本并检：tracker（本地按键流，同步完整——SSH 回显异步，快速输入时
+    // 屏幕行可能缺尾巴）与 extracted（屏幕行——覆盖 ⬆️ 历史调出 / Tab 补全 /
+    // 行内编辑，tracker 对光标移动一无所知）互补，任一命中即拦；
+    // 环境取发起端与联动目标的最严值：dev 终端镜像到 prod 时，命令必须
+    // 按 prod 规则检测（否则 prod 接收端不经检测直接执行）
+    const clearGateInspectionTimer = () => {
+      const gate = safetyGateRef.current;
+      if (gate.timer !== null) {
+        window.clearTimeout(gate.timer);
+        gate.timer = null;
+      }
+    };
+
+    const flushSafetyGate = () => {
+      const gate = safetyGateRef.current;
+      clearGateInspectionTimer();
+      gate.active = false;
+      gate.generation += 1;
+      const queued = gate.queue;
+      gate.queue = [];
+      for (const chunk of queued) {
+        writeInputAndMirror(chunk);
+      }
+    };
+
+    const clearSafetyGateState = () => {
+      const gate = safetyGateRef.current;
+      clearGateInspectionTimer();
+      gate.generation += 1;
+      gate.active = false;
+      gate.queue = [];
+      safetyTrackerRef.current.clear();
+      setSafetyModal(null);
+    };
+
+    /** 发起端与联动目标里的最严防护环境（prod > staging）+ 对应主机名；无则 null */
+    const resolveGuardEnv = (): {
+      env: 'prod' | 'staging';
+      hostName: string;
+    } | null => {
+      const candidates: Array<{
+        env: 'prod' | 'staging';
+        priority: number;
+        hostName: string;
+      }> = [];
+      const consider = (
+        env: unknown,
+        guardEnabled: unknown,
+        targetHostId: number | null | undefined,
+        hostName: string | undefined,
+      ) => {
+        if (guardEnabled === false) return;
+        let level: 'prod' | 'staging' | null = null;
+        if (env === 'prod') level = 'prod';
+        else if (env === 'staging') level = 'staging';
+        if (level === null) return;
+        candidates.push({
+          env: level,
+          priority: level === 'prod' ? 2 : 1,
+          hostName:
+            hostName ||
+            (targetHostId != null
+              ? i18n.t('safetyGuard.unknownHostWithId', '主机 #{{id}}', { id: targetHostId })
+              : i18n.t('safetyGuard.unknownHost', '主机')),
+        });
+      };
+      const host = currentHostRef.current;
+      consider(host?.envLevel, host?.safetyGuardEnabled, host?.id, host?.name || host?.host);
+      for (const sid of broadcastTargetsRef.current) {
+        if (sid === sessionId) continue;
+        const targetHostId = terminalSessionRegistry.get(sid)?.hostId;
+        if (targetHostId == null) continue;
+        const targetHost = loadHostStore().hosts.find((h) => h.id === targetHostId);
+        consider(
+          targetHost?.envLevel,
+          targetHost?.safetyGuardEnabled,
+          targetHostId,
+          targetHost?.name || targetHost?.host,
+        );
+      }
+      if (candidates.length === 0) return null;
+      candidates.sort((a, b) => b.priority - a.priority);
+      const best = candidates[0]!;
+      return { env: best.env, hostName: best.hostName };
+    };
+
+    const runSafetyGate = (rawBytes: Uint8Array, data: string) => {
+      const guardTarget = resolveGuardEnv();
+      if (guardTarget === null) {
+        safetyTrackerRef.current.feed(data);
+        writeInputAndMirror(rawBytes);
+        return;
+      }
+      const gate = safetyGateRef.current;
+      gate.active = true;
+      gate.queue = [rawBytes];
+      gate.generation += 1;
+      const myGeneration = gate.generation;
+      const currentTerm = termRef.current;
+
+      const trackerCmd = safetyTrackerRef.current.feed(data).commandToInspect ?? '';
+      const extracted = currentTerm
+        ? extractCommandLineFromTerminal(currentTerm, osc133TrackerRef.current)
+        : { command: '', fromOsc133: false };
+      // 双样本去重送检
+      const samples = [...new Set([trackerCmd, extracted.command].map((s) => s.trim()).filter(Boolean))];
+
+      const isStillCurrent = () =>
+        effectAlive && gate.active && gate.generation === myGeneration;
+
+      if (gate.timer !== null) {
+        window.clearTimeout(gate.timer);
+      }
+      let hardTimer = 0;
+      hardTimer = window.setTimeout(() => {
+        if (gate.timer === hardTimer) gate.timer = null;
+        if (!isStillCurrent()) return;
+        // 检测长时间无响应（即使 safetyGuardService 被替换/挂起）：丢弃冻结队列，
+        // 解除安全门避免终端输入永久卡死（用户可重新输入执行）
+        clearSafetyGateState();
+      }, SAFETY_GATE_HARD_TIMEOUT_MS);
+      gate.timer = hardTimer;
+
+      const finish = (hit: SafetyInspectResult | null, sample: string) => {
+        if (!effectAlive || gate.generation !== myGeneration) return;
+        clearGateInspectionTimer();
+        if (hit) {
+          setSafetyModal({
+            isOpen: true,
+            command: hit.offendingCommand?.trim() || sample,
+            inspectResult: hit,
+            envLevel: guardTarget.env,
+            hostName: guardTarget.hostName,
+          });
+          // 队列保持冻结，等确认冲刷 / 取消丢弃
+        } else if (gate.active) {
+          flushSafetyGate();
+        }
+      };
+
+      const abortOnFailure = () => {
+        if (!isStillCurrent()) return;
+        clearSafetyGateState();
+      };
+
+      if (samples.length === 0) {
+        // 空样本（⬆️⏎ 连按、回显未上屏）：扣住回车短等回显落地后重提一次；
+        // 仍为空则放行——不能永久卡死用户输入。旧实现此处直接放行 = 绕过
+        if (emptyRetryTimer !== null) {
+          window.clearTimeout(emptyRetryTimer);
+        }
+        emptyRetryTimer = window.setTimeout(() => {
+          emptyRetryTimer = null;
+          if (!isStillCurrent()) return;
+          const latestTerm = termRef.current;
+          const retry = latestTerm
+            ? extractCommandLineFromTerminal(latestTerm, osc133TrackerRef.current).command.trim()
+            : '';
+          if (retry) {
+            void inspectCommandSafety(retry, guardTarget.env, true)
+              .then((res) => finish(res.level !== 'safe' ? res : null, retry))
+              .catch(() => abortOnFailure());
+          } else {
+            finish(null, '');
+          }
+        }, 150);
+        return;
+      }
+
+      Promise.all(
+        samples.map((s) => inspectCommandSafety(s, guardTarget.env, extracted.fromOsc133)),
+      )
+        .then((results) => {
+          const hitIndex = results.findIndex((r) => r.level !== 'safe');
+          finish(hitIndex >= 0 ? results[hitIndex]! : null, samples[Math.max(hitIndex, 0)] ?? '');
+        })
+        .catch(() => abortOnFailure());
+    };
+
+    safetyGateFlushRef.current = flushSafetyGate;
+    safetyGateAbortRef.current = () => {
+      clearSafetyGateState();
+      const tid = terminalIdRef.current ?? terminalSessionRegistry.getTerminalId(sessionId);
+      if (tid !== null) {
+        void transport.write({ id: tid, data: new Uint8Array([3]) }).catch((error) => {
+          console.warn('[TerminalSession] write sigint failed:', error);
+        });
+      }
+    };
+
+    /**
+     * 绑定本挂载实例的输入监听（onData/onBinary/自定义键处理）到 xterm。
+     * xterm 实例跨页面切换/StrictMode 存活，但监听闭包引用组件实例的 refs；
+     * 每次挂载必须释放旧绑定并重绑，否则重挂载后安全门/联动/快捷键全部读到旧实例 refs。
+     */
+    const bindInput = (term: XTerm) => {
+      const targetEntry = terminalSessionRegistry.get(sessionId);
+      if (!targetEntry) return;
+      targetEntry.inputBinding?.dispose();
+
+      const disposables: IDisposable[] = [];
+      disposables.push(
+        term.onData((data) => {
+          const rawBytes = encodeTerminalInput(data);
+          const isEnterHit = data.includes('\r') || data.includes('\n');
+
+          // 安全门激活（检测中/弹窗中）：所有输入排队，保证检测样本与
+          // 实际执行内容严格一致
+          if (safetyGateRef.current.active) {
+            safetyGateRef.current.queue.push(rawBytes);
+            if (!isEnterHit) safetyTrackerRef.current.feed(data);
+            return;
+          }
+
+          if (isEnterHit) {
+            // 发起端或联动目标含 prod/staging 时设门（门内自判，无防护
+            // 环境直接透传；非防护环境的回车也维持 tracker 行状态）
+            runSafetyGate(rawBytes, data);
+            return;
+          }
+
+          if (isSafetyShieldEnabledRef.current) {
+            safetyTrackerRef.current.feed(data);
+          }
+          writeInputAndMirror(rawBytes);
+        }),
+      );
+
+      disposables.push(
+        term.onBinary((binary) => {
+          const rawBytes = encodeBinaryString(binary);
+          // 含 CR 的二进制粘贴同样过安全门（样本走屏幕提取；tracker 按
+          // 回车消费维持行状态一致）
+          if (safetyGateRef.current.active) {
+            safetyGateRef.current.queue.push(rawBytes);
+            return;
+          }
+          if ((binary.includes('\r') || binary.includes('\n')) && resolveGuardEnv() !== null) {
+            runSafetyGate(rawBytes, '\r');
+            return;
+          }
+          writeInputAndMirror(rawBytes);
+        }),
+      );
+
+      // 拦截与适配终端专属快捷键：
+      // 1. Ctrl+C:
+      //    - Windows：有选区时按原生 conhost/Windows Terminal 语义复制并清选区；
+      //      无选区仍写 0x03 (SIGINT) 中断进程
+      //    - macOS：恒为 SIGINT（复制走 ⌘C，Ctrl 留给终端控制字符）
+      // 2. 复制快捷键：
+      //    - macOS 下为 Cmd+C (⌘C)
+      //    - 跨平台通用 Ctrl+Shift+C（Windows 菜单指示也用这个）
+      //    有选区时复制选中文本到剪贴板，无选区时不执行操作。
+      // 3. 粘贴快捷键：
+      //    - macOS 下为 Cmd+V (⌘V)
+      //    - Windows 下 Ctrl+V（conhost/Windows Terminal 默认键位）与
+      //      Ctrl+Shift+V 均可（WebView2 的原生 paste 事件不可靠，统一走 Rust 剪贴板）
+      //    从剪贴板读取文本并通过 term.paste() 写入终端，阻止原生浏览器粘贴防止重复。
+      // 4. 全选快捷键：
+      //    - macOS 下为 Cmd+A (⌘A)
+      //    - Windows 下为 Win+A (⊞A)
+      //    - 兼顾跨平台通用 Ctrl+Shift+A
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== 'keydown') return true;
+        const key = e.key.toLowerCase();
+
+        // 1. Ctrl+C: 有选区且在 Windows → 复制（原生语义）；否则 SIGINT 中断/终止进程
+        if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'c') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (platformKind === 'windows' && term.hasSelection()) {
+            const selectedText = term.getSelection();
+            term.clearSelection();
+            void writeClipboardText(selectedText).catch((err) => {
+              console.warn('[TerminalSession] copy via Ctrl+C failed:', err);
+            });
+          } else {
+            term.clearSelection();
+            // 用户通过 Ctrl+C 发出中断信号：显式滚回最新行，对齐 xterm 原生 scrollOnUserInput 语义
+            term.scrollToBottom();
+            // 安全门激活时 Ctrl+C 必须中止闸门（丢弃冻结队列），再只发一次 0x03，
+            // 否则排队中的回车会在查询返回/后续放行时执行
+            if (safetyGateRef.current.active) {
+              clearSafetyGateState();
+            }
+            // 经 writeInputAndMirror：联动开启时 0x03 同步发往其余勾选终端
+            writeInputAndMirror(new Uint8Array([3]));
+          }
+          return false;
+        }
+
+        // 2. 复制快捷键：Cmd+C (macOS) / Ctrl+Shift+C
+        const isCopy =
+          (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === 'c') ||
+          (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && key === 'c');
+        if (isCopy) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (term.hasSelection()) {
+            const selectedText = term.getSelection();
+            void writeClipboardText(selectedText).catch((err) => {
+              console.warn('[TerminalSession] copy via shortcut failed:', err);
+            });
+          }
+          return false;
+        }
+
+        // 3. 粘贴快捷键：Cmd+V (macOS) / Ctrl+Shift+V / Windows 裸 Ctrl+V
+        const isPaste =
+          (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === 'v') ||
+          (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && key === 'v') ||
+          (platformKind === 'windows' &&
+            e.ctrlKey &&
+            !e.shiftKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            key === 'v');
+        if (isPaste) {
+          e.preventDefault();
+          e.stopPropagation();
+          // 原生剪贴板读取（Rust 侧）：不再触发 WKWebView 粘贴授权弹层，Cmd+V 一键直达
+          readClipboardText()
+            .then((text) => {
+              if (text) {
+                term.paste(text);
+              }
+            })
+            .catch((err) => console.warn('[TerminalSession] paste via shortcut failed:', err));
+          return false;
+        }
+
+        // 4. 全选快捷键：Cmd+A (macOS) / Win+A (Windows) / Ctrl+Shift+A
+        const isSelectAll =
+          (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === 'a') ||
+          (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && key === 'a');
+        if (isSelectAll) {
+          e.preventDefault();
+          e.stopPropagation();
+          term.selectAll();
+          return false;
+        }
+
+        // 5. 重连快捷键（主修饰键+R）：仅断开态拦截——
+        //    活动会话不拦截 Ctrl+R（保留 shell 反向搜索 ^R）；断开态下终端输入无意义，拦截并请求重连
+        if (
+          !e.altKey &&
+          !e.shiftKey &&
+          hasPrimaryModifier(e) &&
+          key === 'r' &&
+          isDisconnectedRef.current
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          onReconnectRequestRef.current?.(sessionId);
+          return false;
+        }
+
+        // 6. 主修饰键+F：打开终端搜索栏（拦截浏览器原生 find-in-page）
+        if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && key === 'f') {
+          e.preventDefault();
+          e.stopPropagation();
+          openSearchBar();
+          return false;
+        }
+
+        // 7. Esc：搜索栏打开时优先关闭搜索栏（而非其他全局 Esc 语义）
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'Escape') {
+          if (isSearchOpenRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeSearchBar();
+            return false;
+          }
+        }
+
+        return true;
+      });
+
+      let disposed = false;
+      const binding: { dispose: () => void } = {
+        dispose: () => {
+          if (disposed) return;
+          if (targetEntry.inputBinding !== binding) return;
+          disposed = true;
+          for (const disposable of disposables) {
+            try {
+              disposable.dispose();
+            } catch {
+              // 忽略监听释放异常
+            }
+          }
+          try {
+            term.attachCustomKeyEventHandler(() => true);
+          } catch {
+            // 忽略快捷键处理器复位异常
+          }
+          targetEntry.inputBinding = undefined;
+        },
+      };
+      targetEntry.inputBinding = binding;
+      inputBinding = binding;
+    };
+
+    const cleanupShared = () => {
+      effectAlive = false;
+      if (emptyRetryTimer !== null) {
+        window.clearTimeout(emptyRetryTimer);
+        emptyRetryTimer = null;
+      }
+      const gate = safetyGateRef.current;
+      const wasActive = gate.active;
+      if (gate.timer !== null) {
+        window.clearTimeout(gate.timer);
+        gate.timer = null;
+      }
+      gate.generation += 1;
+      gate.active = false;
+      gate.queue = [];
+      if (wasActive) {
+        setSafetyModal(null);
+        // 闸门冻结期间被丢弃/排队的字节不能残留在行跟踪器里，否则重挂载后样本失真
+        safetyTrackerRef.current.clear();
+      }
+      safetyGateFlushRef.current = () => {};
+      safetyGateAbortRef.current = () => {};
+      inputBinding?.dispose();
+      inputBinding = null;
+    };
 
     // ===== 1. 复用快路径：从其他页面切回「终端」页或 StrictMode 二次挂载时，直接挂载已保活的 hostEl =====
     if (existingEntry) {
@@ -646,7 +1175,17 @@ export function TerminalSession({
       fitAddonRef.current = existingEntry.fitAddon;
       terminalIdRef.current = existingEntry.terminalId;
       searchAddonRef.current = existingEntry.searchAddon;
-      existingEntry.openSearch = () => setIsSearchOpen(true);
+      if (existingEntry.osc133Tracker) {
+        osc133TrackerRef.current = existingEntry.osc133Tracker;
+      } else {
+        existingEntry.osc133Tracker = osc133TrackerRef.current;
+      }
+      if (existingEntry.safetyTracker) {
+        safetyTrackerRef.current = existingEntry.safetyTracker;
+      } else {
+        existingEntry.safetyTracker = safetyTrackerRef.current;
+      }
+      existingEntry.openSearch = openSearchBar;
       existingEntry.onTerminalIdReady = (readyId: number) => {
         terminalIdRef.current = readyId;
         flushTerminalResize();
@@ -659,15 +1198,8 @@ export function TerminalSession({
       terminalSessionRegistry.attachDom(sessionId, el);
       existingEntry.term.options.theme = mergeTerminalTheme(existingEntry.profileTheme);
       terminalSessionRegistry.refreshWebglViewport(sessionId);
-
-      const reuseThemeObserver = new MutationObserver(() => {
-        existingEntry.term.options.theme = mergeTerminalTheme(existingEntry.profileTheme);
-        terminalSessionRegistry.clearWebglTextureAtlas(sessionId);
-      });
-      reuseThemeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['class', 'data-theme-preset'],
-      });
+      zmodemLockRef.current = existingEntry.zmodemLocked === true;
+      bindInput(existingEntry.term);
 
       const reuseResizeObserver = new ResizeObserver(() => {
         if (!isVisibleRef.current) return;
@@ -684,11 +1216,11 @@ export function TerminalSession({
       }
 
       return () => {
+        cleanupShared();
         if (existingEntry.onTerminalIdReady) {
           existingEntry.onTerminalIdReady = undefined;
         }
         existingEntry.openSearch = undefined;
-        reuseThemeObserver.disconnect();
         reuseResizeObserver.disconnect();
         clearResizeThrottleTimer();
         clearWebglDeferTimer();
@@ -747,9 +1279,11 @@ export function TerminalSession({
       hookInjector.sent = true;
       hookClearTimers();
       const bytes = encodeTerminalInput(`${command}\r`);
-      void transport.write({ id: terminalId, data: bytes });
+      void transport.write({ id: terminalId, data: bytes }).catch((error) => {
+        console.warn('[TerminalSession] ready command write failed:', error);
+      });
       if (commandId != null) {
-        void markCommandUsed(commandId);
+        void markCommandUsed(commandId).catch(() => undefined);
       }
     };
 
@@ -768,7 +1302,7 @@ export function TerminalSession({
     };
 
     const term = new XTerm({
-      fontSize: 13,
+      fontSize: monacoFontSize(1),
       fontFamily: DEFAULT_TERMINAL_FONT_FAMILY,
       cursorBlink: true,
       // 细竖线光标：方块光标的宽度恒等于字符单元格宽度，xterm 无法做「半宽方块」，
@@ -838,17 +1372,27 @@ export function TerminalSession({
           requestFocus();
         }
       },
-      openSearch: () => setIsSearchOpen(true),
+      openSearch: openSearchBar,
+      osc133Tracker: oscTracker,
+      safetyTracker: safetyTrackerRef.current,
+      zmodemLocked: false,
       dispose: () => {},
     };
 
     let cleanupOutputWriter: (() => void) | undefined;
 
-    entry.dispose = () => {
+    entry.dispose = (disposeOptions?: { preserveSnapshot?: boolean }) => {
       isEntryDisposed = true;
       // 会话销毁：安全门复位，避免冻结队列泄漏到下一个挂载周期
+      if (safetyGateRef.current.timer !== null) {
+        window.clearTimeout(safetyGateRef.current.timer);
+        safetyGateRef.current.timer = null;
+      }
+      safetyGateRef.current.generation += 1;
       safetyGateRef.current.active = false;
       safetyGateRef.current.queue = [];
+      entry.inputBinding?.dispose();
+      entry.inputBinding = undefined;
       cleanupOutputWriter?.();
       hookClearTimers();
       entry.onTerminalIdReady = undefined;
@@ -860,13 +1404,18 @@ export function TerminalSession({
         } catch (error) {
           console.warn('[TerminalSession] dispose subscription failed:', error);
         }
-      };
-      if (entry.terminalId !== null) {
-        void transport.dispose({ id: entry.terminalId });
       }
-      // 重连（release → remount）前保留滚动缓冲；关闭标签页同样会走到
-      // 这里存一份，由 sessionSnapshot 的容量上限兜底淘汰
-      saveSessionSnapshot(sessionId, term);
+      if (entry.terminalId !== null) {
+        void transport.dispose({ id: entry.terminalId }).catch((error) => {
+          console.warn('[TerminalSession] dispose terminal failed:', error);
+        });
+      }
+      // 仅重连路径（preserveSnapshot）保留滚动缓冲；关闭标签页不写快照并清掉残留
+      if (disposeOptions?.preserveSnapshot === false) {
+        clearSessionSnapshot(sessionId);
+      } else {
+        saveSessionSnapshot(sessionId, term);
+      }
       try {
         term.dispose();
       } catch (error) {
@@ -895,281 +1444,6 @@ export function TerminalSession({
     if (isVisibleRef.current) {
       requestFocus();
     }
-
-    /**
-     * 写本终端并（联动生效时）镜像给其余勾选终端。
-     *
-     * 快捷键拦截路径（Ctrl+C 等）必须走这里而不是裸 transport.write：拦截后
-     * 手动写的字节不经过 xterm 的 onData，而镜像逻辑只挂在 onData/onBinary 上，
-     * 裸写会导致「联动开着但 Ctrl+C 只中断了自己」。
-     *
-     * 仅用于等价于用户键入的输入；程序化注入（就绪钩子命令）不走此路——
-     * 它本就只应作用于本终端。
-     */
-    const writeInputAndMirror = (bytes: Uint8Array) => {
-      // ZMODEM 传输期：拦截一切用户输入（不写后端 → 协议流零污染）。
-      // 首次拦截给出可见提示，之后静默（避免连续敲键刷屏）。
-      if (zmodemLockRef.current) {
-        if (!zmodemHintShownRef.current) {
-          zmodemHintShownRef.current = true;
-          setZmodemHint(true);
-        }
-        return;
-      }
-      const tid = terminalIdRef.current ?? terminalSessionRegistry.getTerminalId(sessionId);
-      if (tid === null) return;
-      void transport.write({ id: tid, data: bytes });
-      const targets = broadcastTargetsRef.current;
-      if (targets.length > 1 && targets.includes(sessionId)) {
-        void mirrorInputToSessions(transport, targets, sessionId, bytes);
-        // 输入镜像：其余联动目标终端同步滚回底部，消除分屏查看历史时的视口滞后
-        for (const sid of targets) {
-          if (sid !== sessionId) {
-            terminalSessionRegistry.get(sid)?.term.scrollToBottom();
-          }
-        }
-      }
-    };
-
-    // ── 安全门（Safety Gate）：回车扣留 → 双样本检测 → 冻结排队 / 放行 ──
-    // 双样本并检：tracker（本地按键流，同步完整——SSH 回显异步，快速输入时
-    // 屏幕行可能缺尾巴）与 extracted（屏幕行——覆盖 ⬆️ 历史调出 / Tab 补全 /
-    // 行内编辑，tracker 对光标移动一无所知）互补，任一命中即拦；
-    // 环境取发起端与联动目标的最严值：dev 终端镜像到 prod 时，命令必须
-    // 按 prod 规则检测（否则 prod 接收端不经检测直接执行）
-    const flushSafetyGate = () => {
-      const gate = safetyGateRef.current;
-      gate.active = false;
-      const queued = gate.queue;
-      gate.queue = [];
-      for (const chunk of queued) {
-        writeInputAndMirror(chunk);
-      }
-    };
-
-    /** 发起端与联动目标里的最严防护环境（prod > staging；无则 null） */
-    const resolveGuardEnv = (): 'prod' | 'staging' | null => {
-      let level: 'prod' | 'staging' | null = null;
-      const bump = (env: unknown, guardEnabled: unknown) => {
-        if (guardEnabled === false) return;
-        if (env === 'prod') level = 'prod';
-        else if (env === 'staging' && level !== 'prod') level = 'staging';
-      };
-      const host = currentHostRef.current;
-      bump(host?.envLevel, host?.safetyGuardEnabled);
-      for (const sid of broadcastTargetsRef.current) {
-        if (sid === sessionId) continue;
-        const targetHostId = terminalSessionRegistry.get(sid)?.hostId;
-        if (targetHostId == null) continue;
-        const targetHost = loadHostStore().hosts.find((h) => h.id === targetHostId);
-        bump(targetHost?.envLevel, targetHost?.safetyGuardEnabled);
-      }
-      return level;
-    };
-
-    const runSafetyGate = (rawBytes: Uint8Array, data: string) => {
-      const guardEnv = resolveGuardEnv();
-      if (guardEnv === null) {
-        safetyTrackerRef.current.feed(data);
-        writeInputAndMirror(rawBytes);
-        return;
-      }
-      const gate = safetyGateRef.current;
-      gate.active = true;
-      gate.queue = [rawBytes];
-
-      const extracted = extractCommandLineFromTerminal(term, osc133TrackerRef.current);
-      const trackerCmd = safetyTrackerRef.current.feed(data).commandToInspect ?? '';
-      // 双样本去重送检
-      const samples = [...new Set([trackerCmd, extracted.command].map((s) => s.trim()).filter(Boolean))];
-
-      const finish = (hit: SafetyInspectResult | null, sample: string) => {
-        if (hit) {
-          setSafetyModal({
-            isOpen: true,
-            command: sample,
-            inspectResult: hit,
-            envLevel: guardEnv,
-          });
-          // 队列保持冻结，等确认冲刷 / 取消丢弃
-        } else {
-          flushSafetyGate();
-        }
-      };
-
-      if (samples.length === 0) {
-        // 空样本（⬆️⏎ 连按、回显未上屏）：扣住回车短等回显落地后重提一次；
-        // 仍为空则放行——不能永久卡死用户输入。旧实现此处直接放行 = 绕过
-        window.setTimeout(() => {
-          if (!gate.active) return;
-          const retry = extractCommandLineFromTerminal(term, osc133TrackerRef.current).command.trim();
-          if (retry) {
-            void inspectCommandSafety(retry, guardEnv, true)
-              .then((res) => finish(res.level !== 'safe' ? res : null, retry))
-              .catch(() => finish(null, ''));
-          } else {
-            finish(null, '');
-          }
-        }, 150);
-        return;
-      }
-
-      Promise.all(samples.map((s) => inspectCommandSafety(s, guardEnv, extracted.fromOsc133)))
-        .then((results) => {
-          const hitIndex = results.findIndex((r) => r.level !== 'safe');
-          finish(hitIndex >= 0 ? results[hitIndex]! : null, samples[Math.max(hitIndex, 0)] ?? '');
-        })
-        .catch(() => finish(null, ''));
-    };
-
-    safetyGateFlushRef.current = flushSafetyGate;
-    safetyGateAbortRef.current = () => {
-      const gate = safetyGateRef.current;
-      gate.active = false;
-      gate.queue = [];
-      const tid = terminalIdRef.current ?? terminalSessionRegistry.getTerminalId(sessionId);
-      if (tid !== null) {
-        void transport.write({ id: tid, data: new Uint8Array([3]) });
-      }
-    };
-
-    // 拦截与适配终端专属快捷键：
-    // 1. Ctrl+C:
-    //    - Windows：有选区时按原生 conhost/Windows Terminal 语义复制并清选区；
-    //      无选区仍写 0x03 (SIGINT) 中断进程
-    //    - macOS：恒为 SIGINT（复制走 ⌘C，Ctrl 留给终端控制字符）
-    // 2. 复制快捷键：
-    //    - macOS 下为 Cmd+C (⌘C)
-    //    - 跨平台通用 Ctrl+Shift+C（Windows 菜单指示也用这个）
-    //    有选区时复制选中文本到剪贴板，无选区时不执行操作。
-    // 3. 粘贴快捷键：
-    //    - macOS 下为 Cmd+V (⌘V)
-    //    - Windows 下 Ctrl+V（conhost/Windows Terminal 默认键位）与
-    //      Ctrl+Shift+V 均可（WebView2 的原生 paste 事件不可靠，统一走 Rust 剪贴板）
-    //    从剪贴板读取文本并通过 term.paste() 写入终端，阻止原生浏览器粘贴防止重复。
-    // 4. 全选快捷键：
-    //    - macOS 下为 Cmd+A (⌘A)
-    //    - Windows 下为 Win+A (⊞A)
-    //    - 兼顾跨平台通用 Ctrl+Shift+A
-    term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== 'keydown') return true;
-      const key = e.key.toLowerCase();
-
-      // 1. Ctrl+C: 有选区且在 Windows → 复制（原生语义）；否则 SIGINT 中断/终止进程
-      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === 'c') {
-        e.preventDefault();
-        e.stopPropagation();
-        if (platformKind === 'windows' && term.hasSelection()) {
-          const selectedText = term.getSelection();
-          term.clearSelection();
-          void writeClipboardText(selectedText).catch((err) => {
-            console.warn('[TerminalSession] copy via Ctrl+C failed:', err);
-          });
-        } else {
-          term.clearSelection();
-          // 用户通过 Ctrl+C 发出中断信号：显式滚回最新行，对齐 xterm 原生 scrollOnUserInput 语义
-          term.scrollToBottom();
-          // 经 writeInputAndMirror：联动开启时 0x03 同步发往其余勾选终端
-          writeInputAndMirror(new Uint8Array([3]));
-        }
-        return false;
-      }
-
-      // 2. 复制快捷键：Cmd+C (macOS) / Ctrl+Shift+C
-      const isCopy =
-        (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === 'c') ||
-        (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && key === 'c');
-      if (isCopy) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (term.hasSelection()) {
-          const selectedText = term.getSelection();
-          void writeClipboardText(selectedText).catch((err) => {
-            console.warn('[TerminalSession] copy via shortcut failed:', err);
-          });
-        }
-        return false;
-      }
-
-      // 3. 粘贴快捷键：Cmd+V (macOS) / Ctrl+Shift+V / Windows 裸 Ctrl+V
-      const isPaste =
-        (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === 'v') ||
-        (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && key === 'v') ||
-        (platformKind === 'windows' &&
-          e.ctrlKey &&
-          !e.shiftKey &&
-          !e.metaKey &&
-          !e.altKey &&
-          key === 'v');
-      if (isPaste) {
-        e.preventDefault();
-        e.stopPropagation();
-        // 原生剪贴板读取（Rust 侧）：不再触发 WKWebView 粘贴授权弹层，Cmd+V 一键直达
-        readClipboardText()
-          .then((text) => {
-            if (text) {
-              term.paste(text);
-            }
-          })
-          .catch((err) => console.warn('[TerminalSession] paste via shortcut failed:', err));
-        return false;
-      }
-
-      // 4. 全选快捷键：Cmd+A (macOS) / Win+A (Windows) / Ctrl+Shift+A
-      const isSelectAll =
-        (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === 'a') ||
-        (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && key === 'a');
-      if (isSelectAll) {
-        e.preventDefault();
-        e.stopPropagation();
-        term.selectAll();
-        return false;
-      }
-
-      // 5. 重连快捷键（主修饰键+R）：仅断开态拦截——
-      //    活动会话不拦截 Ctrl+R（保留 shell 反向搜索 ^R）；断开态下终端输入无意义，拦截并请求重连
-      if (
-        !e.altKey &&
-        !e.shiftKey &&
-        hasPrimaryModifier(e) &&
-        key === 'r' &&
-        isDisconnectedRef.current
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        onReconnectRequestRef.current?.(sessionId);
-        return false;
-      }
-
-      // 6. 主修饰键+F：打开终端搜索栏（拦截浏览器原生 find-in-page）
-      if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && key === 'f') {
-        e.preventDefault();
-        e.stopPropagation();
-        setIsSearchOpen(true);
-        return false;
-      }
-
-      // 7. Esc：搜索栏打开时优先关闭搜索栏（而非其他全局 Esc 语义）
-      if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'Escape') {
-        if (isSearchOpen) {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsSearchOpen(false);
-          return false;
-        }
-      }
-
-      return true;
-    });
-
-    const themeObserver = new MutationObserver(() => {
-      term.options.theme = mergeTerminalTheme(entry.profileTheme);
-      terminalSessionRegistry.clearWebglTextureAtlas(sessionId);
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class', 'data-theme-preset'],
-    });
 
     // 建立接收后端 `Channel<Vec<u8>>` 输出的字节通道，直接将 `Uint8Array` 写入 xterm。
     // 性能优化：
@@ -1228,7 +1502,7 @@ export function TerminalSession({
       // 录制旁路：取「高亮注入前」的原始文本（highlightOutput 会注入 ANSI 颜色码，
       // 录进去会污染回放保真）；ZMODEM 传输期跳过（二进制协议帧回放即乱码）
       const recorder = getActiveRecorder(sessionId);
-      if (recorder && !zmodemLockRef.current) {
+      if (recorder && !entry.zmodemLocked) {
         recorder.feedOutput(text);
       }
       const processed = isBurstMode ? text : highlightOutput(text);
@@ -1305,27 +1579,36 @@ export function TerminalSession({
         // 提示直接写进 xterm 缓冲（像真实终端掉线那样），不叠加任何 DOM 覆盖层；
         // 重连入口是快捷键（终端内 ⌘R/Ctrl+R，焦点在终端外时全局 ⌘R 也生效）
         if (hostId != null) {
-          term.write(
-            `\r\n\x1b[33m⏏ 连接已断开（退出码 ${exitCode}）\x1b[0m\r\n` +
-              `\x1b[90m按 ${shortcutLabel('R')} 重新连接\x1b[0m\r\n`,
+          const disconnectMessage = i18n.t(
+            'terminal.disconnect.disconnected',
+            '连接已断开（退出码 {{code}}）',
+            { code: exitCode },
           );
-          onDisconnectedRef.current?.(sessionId, `连接已断开（退出码 ${exitCode}）`);
+          term.write(
+            `\r\n\x1b[33m⏏ ${disconnectMessage}\x1b[0m\r\n` +
+              `\x1b[90m${i18n.t('terminal.disconnect.reconnectHint', '按 {{shortcut}} 重新连接', { shortcut: shortcutLabel('R') })}\x1b[0m\r\n`,
+          );
+          onDisconnectedRef.current?.(sessionId, disconnectMessage);
           return;
         }
           // 本地会话：若 Shell 正常退出且并非启动瞬间闪退，则触发自动关闭 Tab；否则打印退出码供排查
           if (exitHandler && exitCode === 0 && uptimeMs >= MIN_UPTIME_FOR_AUTO_CLOSE_MS) {
             exitHandler(sessionId, exitCode);
           } else {
-            term.write(`\r\n[Process exited with code ${exitCode}]\r\n`);
+            term.write(
+              `\r\n${i18n.t('terminal.processExited', '[进程已退出，退出码 {{code}}]', { code: exitCode })}\r\n`,
+            );
           }
         },
       })
       .then(({ id, shell, fontFamily, fontSize, theme }) => {
         if (isEntryDisposed) {
-          void transport.dispose({ id });
+          void transport.dispose({ id }).catch((error) => {
+            console.warn('[TerminalSession] dispose stale terminal failed:', error);
+          });
           return;
         }
-        entry.terminalId = id;
+        terminalSessionRegistry.updateTerminalId(sessionId, id);
 
         if (fontFamily && fontFamily !== term.options.fontFamily) {
           term.options.fontFamily = fontFamily;
@@ -1348,53 +1631,11 @@ export function TerminalSession({
         onShellLabelChangeRef.current?.(sessionId, nextShellLabel);
         entry.onTerminalIdReady?.(id);
 
-        // 将用户输入统一编码为 Uint8Array（对应后端 Vec<u8>）发送；
-        // 联动模式下同时镜像给其余目标终端（只发输入不注入输出，回显由各自
-        // pty 完成，接收方 onData 不会被程序化写入触发，无回环）。
-        // 走 writeInputAndMirror 统一入口：快捷键拦截路径（Ctrl+C）共用同一逻辑
-        registryDisposers.push(
-          term.onData((data) => {
-            const rawBytes = encodeTerminalInput(data);
-            const isEnterHit = data.includes('\r') || data.includes('\n');
-
-            // 安全门激活（检测中/弹窗中）：所有输入排队，保证检测样本与
-            // 实际执行内容严格一致
-            if (safetyGateRef.current.active) {
-              safetyGateRef.current.queue.push(rawBytes);
-              if (!isEnterHit) safetyTrackerRef.current.feed(data);
-              return;
-            }
-
-            if (isEnterHit) {
-              // 发起端或联动目标含 prod/staging 时设门（门内自判，无防护
-              // 环境直接透传；非防护环境的回车也维持 tracker 行状态）
-              runSafetyGate(rawBytes, data);
-              return;
-            }
-
-            if (isSafetyShieldEnabled) {
-              safetyTrackerRef.current.feed(data);
-            }
-            writeInputAndMirror(rawBytes);
-          }),
-        );
-
-        registryDisposers.push(
-          term.onBinary((binary) => {
-            const rawBytes = encodeBinaryString(binary);
-            // 含 CR 的二进制粘贴同样过安全门（样本走屏幕提取；tracker 按
-            // 回车消费维持行状态一致）
-            if (safetyGateRef.current.active) {
-              safetyGateRef.current.queue.push(rawBytes);
-              return;
-            }
-            if ((binary.includes('\r') || binary.includes('\n')) && resolveGuardEnv() !== null) {
-              runSafetyGate(rawBytes, '\r');
-              return;
-            }
-            writeInputAndMirror(rawBytes);
-          }),
-        );
+        // 仅当前挂载实例仍存活时绑定输入监听；若挂载已卸载/重挂，由新实例
+        // （复用快路径）或后续 remount 绑定，避免旧闭包覆盖新闭包
+        if (effectAlive) {
+          bindInput(term);
+        }
 
         // 终端就绪钩子：主机配置引用了命令库命令（仅存主键 id）时，等 shell 首屏
         // 输出静止后再把命令作为终端输入发出（等价于用户敲入并回车）。
@@ -1424,19 +1665,26 @@ export function TerminalSession({
         if (isEntryDisposed) return;
         const message = error instanceof Error ? error.message : String(error);
         console.error('[TerminalSession] failed to create terminal:', error);
-        term.write(`\r\n[Terminal failed to start]\r\n${message}\r\n`);
+        term.write(
+          `\r\n${i18n.t('terminal.startFailed', '[终端启动失败]')}\r\n${message}\r\n`,
+        );
         // SSH 会话启动失败：暂存错误现场，供终端面板「问 AI」一键带入；
         // 同时标记断开态供 ⌘R 重连（断开提示直接写在上方 xterm 输出里）
         if (hostId != null) {
-          term.write(`\x1b[90m按 ${shortcutLabel('R')} 重新连接\x1b[0m\r\n`);
+          term.write(
+            `\x1b[90m${i18n.t('terminal.disconnect.reconnectHint', '按 {{shortcut}} 重新连接', { shortcut: shortcutLabel('R') })}\x1b[0m\r\n`,
+          );
           const hostLabel = resolvedHost
             ? `${resolvedHost.username || 'root'}@${resolvedHost.host}:${resolvedHost.port}`
             : `hostId=${hostId}`;
           setAiErrorContext(
-            'SSH 终端启动失败',
+            i18n.t('terminal.sshStartFailedTitle', 'SSH 终端启动失败'),
             buildSshErrorPrompt({ hostLabel, errorMessage: message }),
           );
-          onDisconnectedRef.current?.(sessionId, `连接失败：${message}`);
+          onDisconnectedRef.current?.(
+            sessionId,
+            i18n.t('terminal.disconnect.connectFailed', '连接失败：{{error}}', { error: message }),
+          );
         }
       });
 
@@ -1447,10 +1695,10 @@ export function TerminalSession({
     resizeObserver.observe(el);
 
     return () => {
+      cleanupShared();
       entry.onTerminalIdReady = undefined;
       entry.openSearch = undefined;
       hookClearTimers();
-      themeObserver.disconnect();
       resizeObserver.disconnect();
       clearResizeThrottleTimer();
       clearWebglDeferTimer();
@@ -1465,10 +1713,13 @@ export function TerminalSession({
   }, [
     clearResizeThrottleTimer,
     clearWebglDeferTimer,
+    closeSearchBar,
     cwd,
     flushTerminalResize,
     hostId,
+    i18n,
     notifyRendererStatus,
+    openSearchBar,
     queueTerminalResize,
     requestFocus,
     scheduleFitAndResize,
@@ -1485,6 +1736,22 @@ export function TerminalSession({
 
   // 点击外部 / Escape 关闭（document 捕获阶段，不受子树 stopPropagation 影响）
   useDismissOnOutsidePointer(Boolean(contextMenu), contextMenuRef, closeContextMenu);
+
+  // 右键菜单 portal 到 body 后按实测尺寸夹取到视口内（低分辨率/贴边右键不溢出）
+  useLayoutEffect(() => {
+    if (!contextMenu) return;
+    const el = contextMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const margin = 4;
+    const maxX = Math.max(margin, window.innerWidth - rect.width - margin);
+    const maxY = Math.max(margin, window.innerHeight - rect.height - margin);
+    const nextX = Math.min(Math.max(margin, contextMenu.x), maxX);
+    const nextY = Math.min(Math.max(margin, contextMenu.y), maxY);
+    if (nextX !== contextMenu.x || nextY !== contextMenu.y) {
+      setContextMenu((prev) => (prev ? { ...prev, x: nextX, y: nextY } : prev));
+    }
+  }, [contextMenu]);
 
   const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -1539,7 +1806,9 @@ export function TerminalSession({
     // 未就绪（terminalId 尚为 null）时退回前端清屏。
     const tid = terminalIdRef.current ?? terminalSessionRegistry.getTerminalId(sessionId);
     if (hostId == null && platformKind === 'windows' && tid !== null) {
-      void transport.write({ id: tid, data: encodeTerminalInput('cls\r') });
+      void transport.write({ id: tid, data: encodeTerminalInput('cls\r') }).catch((error) => {
+        console.warn('[TerminalSession] clear write failed:', error);
+      });
     } else {
       term?.clear();
     }
@@ -1581,6 +1850,9 @@ export function TerminalSession({
       setRecElapsedMs(0);
       return rec;
     }
+    // 录制器已不在录制（或已被清理）：兜底清掉录制中 UI 态，回落上次成品
+    setRecActive(false);
+    setRecHasLast(getLastRecording(sessionId) != null);
     return getLastRecording(sessionId);
   }, [sessionId]);
 
@@ -1639,7 +1911,10 @@ export function TerminalSession({
   // 挂载时同步一次录制态给面板（录制器跨重挂载存活，顶栏按钮需正确显示，
   // 不能等第一次开关才对齐）
   useEffect(() => {
-    onRecordingChangeRef.current?.(sessionId, getActiveRecorder(sessionId) != null);
+    const active = getActiveRecorder(sessionId)?.isRecording === true;
+    onRecordingChangeRef.current?.(sessionId, active);
+    setRecActive(active);
+    setRecHasLast(getLastRecording(sessionId) != null);
   }, [sessionId]);
 
   // registry 桥：顶栏录制按钮等外部入口经此切换本会话录制（按会话隔离——
@@ -1695,14 +1970,14 @@ export function TerminalSession({
       onContextMenu={handleContextMenu}
       className={cn(
         'relative flex h-full min-h-0 w-full flex-col overflow-hidden',
-        envLevel === 'prod' && 'ring-1 ring-inset ring-red-500/40',
-        envLevel === 'staging' && 'ring-1 ring-inset ring-amber-500/40',
+        envLevel === 'prod' && 'ring-1 ring-inset ring-destructive/40',
+        envLevel === 'staging' && 'ring-1 ring-inset ring-warning/40',
       )}
     >
       {envLevel === 'prod' ? (
-        <div className="h-[2px] w-full shrink-0 bg-gradient-to-r from-red-600 via-rose-500 to-red-600 opacity-80" />
+        <div className="h-[2px] w-full shrink-0 bg-gradient-to-r from-destructive via-destructive/70 to-destructive opacity-80" />
       ) : envLevel === 'staging' ? (
-        <div className="h-[2px] w-full shrink-0 bg-gradient-to-r from-amber-600 via-yellow-500 to-amber-600 opacity-80" />
+        <div className="h-[2px] w-full shrink-0 bg-gradient-to-r from-warning via-warning/70 to-warning opacity-80" />
       ) : null}
       <div
         ref={containerRef}
@@ -1727,17 +2002,20 @@ export function TerminalSession({
         <TerminalResourceBar sessionId={sessionId} disconnected={isDisconnected} />
       ) : null}
 
-      {contextMenu ? (
-        <div
-          ref={contextMenuRef}
-          role="menu"
-          style={{
-            left: Math.min(contextMenu.x, window.innerWidth - 160),
-            top: Math.min(contextMenu.y, window.innerHeight - 120),
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-          className="fixed z-50 min-w-36 overflow-hidden rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
-        >
+      {contextMenu
+        ? createPortal(
+            <div
+              ref={contextMenuRef}
+              role="menu"
+              style={{
+                left: contextMenu.x,
+                top: contextMenu.y,
+                maxHeight: 'calc(100vh - 8px)',
+                maxWidth: 'calc(100vw - 8px)',
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="fixed z-[120] min-w-36 overflow-y-auto rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
+            >
           <button
             type="button"
             role="menuitem"
@@ -1814,7 +2092,7 @@ export function TerminalSession({
               }}
               className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-menu-hover"
             >
-              <CircleStop className="size-3.5 text-red-500" />
+              <CircleStop className="size-3.5 text-destructive" />
               <span>{t('terminal.recording.stop')}</span>
             </button>
           ) : (
@@ -1847,15 +2125,17 @@ export function TerminalSession({
               <span>{t('terminal.recording.replayLast')}</span>
             </button>
           ) : null}
-        </div>
-      ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
 
       {/* 终端搜索栏（Ctrl+F）：作用于本会话，overlay 不影响 fit 尺寸 */}
       {searchAddonRef.current ? (
         <TerminalSearchBar
           searchAddon={searchAddonRef.current}
           visible={isSearchOpen}
-          onClose={() => setIsSearchOpen(false)}
+          onClose={closeSearchBar}
         />
       ) : null}
 
@@ -1921,7 +2201,7 @@ export function TerminalSession({
           isOpen={safetyModal.isOpen}
           command={safetyModal.command}
           inspectResult={safetyModal.inspectResult}
-          hostName={currentHost?.name ?? 'Host'}
+          hostName={safetyModal.hostName}
           envLevel={safetyModal.envLevel}
           onConfirm={handleSafetyConfirm}
           onCancel={handleSafetyCancel}

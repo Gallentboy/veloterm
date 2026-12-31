@@ -9,7 +9,7 @@ import {
   Maximize2,
   RotateCcw,
 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
@@ -29,6 +29,11 @@ type JsonValue =
   | null
   | JsonValue[]
   | { [key: string]: JsonValue };
+
+/** 大容器自动折叠阈值（子项数超过该值默认折叠，展开后分批渲染） */
+const JSON_AUTO_COLLAPSE_THRESHOLD = 100;
+/** 大容器展开后的分批渲染步长 */
+const JSON_CHILD_RENDER_STEP = 100;
 
 /** 递归解析普通 JSON 或 JSON Lines */
 function parseJsonInput(raw: string, isJsonl: boolean): { data: JsonValue; isLines: boolean; error: string | null } {
@@ -96,21 +101,31 @@ const JsonNode = memo(function JsonNode({
   collapseAllSignal: number;
 }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState<boolean>(defaultExpanded);
+  const isObject = value !== null && typeof value === 'object' && !Array.isArray(value);
+  const isArray = Array.isArray(value);
+  const isContainer = isObject || isArray;
+  const objectKeys = useMemo(
+    () => (isObject ? Object.keys(value as { [key: string]: JsonValue }) : []),
+    [isObject, value],
+  );
+  const childCount = isArray ? (value as JsonValue[]).length : objectKeys.length;
+  const isLargeContainer = isContainer && childCount > JSON_AUTO_COLLAPSE_THRESHOLD;
+  // 大容器（如 20 万条 JSONL 数组）默认折叠，避免首屏一次性挂载海量节点
+  const [expanded, setExpanded] = useState<boolean>(
+    () => defaultExpanded && !isLargeContainer,
+  );
+  const [renderLimit, setRenderLimit] = useState<number>(JSON_CHILD_RENDER_STEP);
   const [copiedType, setCopiedType] = useState<'path' | 'val' | null>(null);
 
-  // 响应全局展开/折叠信号
+  // 响应全局展开/折叠信号：大容器仅根节点允许随展开全部自动展开，
+  // 深层大容器保持折叠（各自分批渲染，避免 expand all 把嵌套大数组指数级展开）
   useEffect(() => {
-    if (expandAllSignal > 0) setExpanded(true);
-  }, [expandAllSignal]);
+    if (expandAllSignal > 0 && (depth === 0 || !isLargeContainer)) setExpanded(true);
+  }, [expandAllSignal, depth, isLargeContainer]);
 
   useEffect(() => {
     if (collapseAllSignal > 0) setExpanded(false);
   }, [collapseAllSignal]);
-
-  const isObject = value !== null && typeof value === 'object' && !Array.isArray(value);
-  const isArray = Array.isArray(value);
-  const isContainer = isObject || isArray;
 
   const copyText = useCallback(async (text: string, type: 'path' | 'val') => {
     try {
@@ -140,6 +155,8 @@ const JsonNode = memo(function JsonNode({
   };
 
   const currentPath = name !== undefined ? (typeof name === 'number' ? `${path}[${name}]` : `${path}.${name}`) : path;
+  const shownCount = isLargeContainer ? Math.min(childCount, renderLimit) : childCount;
+  const hiddenChildCount = childCount - shownCount;
 
   return (
     <div className="font-mono text-ui-xs leading-5">
@@ -176,7 +193,7 @@ const JsonNode = memo(function JsonNode({
                 <span className="text-foreground font-semibold">[</span>
                 {!expanded ? (
                   <span className="rounded bg-surface px-1 text-[0.8em] text-foreground-subtle">
-                    {(value as JsonValue[]).length} items
+                    {t('files.jsonItemsCount', '{{count}} 项', { count: childCount })}
                   </span>
                 ) : null}
                 {!expanded ? <span className="text-foreground font-semibold">]</span> : null}
@@ -186,7 +203,7 @@ const JsonNode = memo(function JsonNode({
                 <span className="text-foreground font-semibold">{'{'}</span>
                 {!expanded ? (
                   <span className="rounded bg-surface px-1 text-[0.8em] text-foreground-subtle">
-                    {Object.keys(value as object).length} keys
+                    {t('files.jsonKeysCount', '{{count}} 个键', { count: childCount })}
                   </span>
                 ) : null}
                 {!expanded ? <span className="text-foreground font-semibold">{'}'}</span> : null}
@@ -244,11 +261,11 @@ const JsonNode = memo(function JsonNode({
         </div>
       </div>
 
-      {/* 展开子树 */}
+      {/* 展开子树：大容器分批渲染，剩余子项按需展开 */}
       {isContainer && expanded ? (
         <div className="ml-2.5 border-l border-border/50 pl-2">
           {isArray
-            ? (value as JsonValue[]).map((child, idx) => (
+            ? (value as JsonValue[]).slice(0, shownCount).map((child, idx) => (
                 <JsonNode
                   key={idx}
                   name={idx}
@@ -260,11 +277,11 @@ const JsonNode = memo(function JsonNode({
                   collapseAllSignal={collapseAllSignal}
                 />
               ))
-            : Object.entries(value as { [k: string]: JsonValue }).map(([k, v]) => (
+            : objectKeys.slice(0, shownCount).map((k) => (
                 <JsonNode
                   key={k}
                   name={k}
-                  value={v}
+                  value={(value as { [key: string]: JsonValue })[k]!}
                   path={currentPath}
                   depth={depth + 1}
                   defaultExpanded={depth < 1}
@@ -272,6 +289,20 @@ const JsonNode = memo(function JsonNode({
                   collapseAllSignal={collapseAllSignal}
                 />
               ))}
+          {hiddenChildCount > 0 ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setRenderLimit((limit) => limit + JSON_CHILD_RENDER_STEP);
+              }}
+              className="my-0.5 block rounded bg-surface px-1.5 py-0.5 text-[0.8em] text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+            >
+              {t('files.showMoreItems', '显示更多（剩余 {{count}} 项）', {
+                count: hiddenChildCount,
+              })}
+            </button>
+          ) : null}
           <div className="text-foreground font-semibold select-none">
             {isArray ? ']' : '}'}
           </div>
@@ -298,9 +329,15 @@ export const JsonPreview = memo(function JsonPreview({
   const [jqLoading, setJqLoading] = useState(false);
   const [jqFilter, setJqFilter] = useState('');
   const [isFiltered, setIsFiltered] = useState(false);
+  /** jq 请求序号 / 在途标记：防乱序响应覆盖与 Enter 连按重入 */
+  const jqSeqRef = useRef(0);
+  const jqInFlightRef = useRef(false);
 
-  // 当原文件内容改变时重置
+  // 当原文件内容改变时重置（并作废在途 jq 请求）
   useEffect(() => {
+    jqSeqRef.current += 1;
+    jqInFlightRef.current = false;
+    setJqLoading(false);
     setActiveData(parsed.data);
     setJqError(null);
     setIsFiltered(false);
@@ -310,12 +347,18 @@ export const JsonPreview = memo(function JsonPreview({
   const handleRunJq = useCallback(async () => {
     const expr = jqFilter.trim();
     if (!expr) {
+      jqSeqRef.current += 1;
+      jqInFlightRef.current = false;
+      setJqLoading(false);
       setActiveData(parsed.data);
       setIsFiltered(false);
       setJqError(null);
       return;
     }
+    if (jqInFlightRef.current) return;
 
+    jqInFlightRef.current = true;
+    const seq = ++jqSeqRef.current;
     setJqLoading(true);
     setJqError(null);
     try {
@@ -330,6 +373,7 @@ export const JsonPreview = memo(function JsonPreview({
         jsonInput: input,
         filter: expr,
       });
+      if (seq !== jqSeqRef.current) return;
 
       const next = parseJsonInput(res, false);
       if (next.error) {
@@ -340,13 +384,20 @@ export const JsonPreview = memo(function JsonPreview({
       }
       setIsFiltered(true);
     } catch (err) {
+      if (seq !== jqSeqRef.current) return;
       setJqError(err instanceof Error ? err.message : String(err));
     } finally {
-      setJqLoading(false);
+      if (seq === jqSeqRef.current) {
+        jqInFlightRef.current = false;
+        setJqLoading(false);
+      }
     }
   }, [jqFilter, parsed]);
 
   const handleResetJq = useCallback(() => {
+    jqSeqRef.current += 1;
+    jqInFlightRef.current = false;
+    setJqLoading(false);
     setJqFilter('');
     setActiveData(parsed.data);
     setIsFiltered(false);
@@ -393,7 +444,7 @@ export const JsonPreview = memo(function JsonPreview({
         <div className="flex items-center justify-between gap-3">
           {/* jq 表达式输入框 */}
           <div className="relative flex flex-1 items-center">
-            <span className="pointer-events-none absolute left-2.5 flex items-center gap-1 font-mono text-[11px] font-bold text-terminal-magenta">
+            <span className="pointer-events-none absolute left-2.5 flex items-center gap-1 font-mono text-ui-2xs font-bold text-terminal-magenta">
               <Filter className="size-3" />
               jq
             </span>
@@ -402,7 +453,7 @@ export const JsonPreview = memo(function JsonPreview({
               value={jqFilter}
               onChange={(e) => setJqFilter(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleRunJq();
+                if (e.key === 'Enter' && !jqLoading) void handleRunJq();
               }}
               placeholder={t('files.jqFilterPlaceholder')}
               className="h-7 w-full rounded-md border border-border/70 bg-background pr-16 pl-12 font-mono text-ui-xs text-foreground outline-none transition-colors focus:border-border"
@@ -488,7 +539,7 @@ export const JsonPreview = memo(function JsonPreview({
 
         {/* JSONL 识别提示 */}
         {parsed.isLines ? (
-          <div className="text-[11px] text-foreground-subtle select-none">
+          <div className="text-ui-2xs text-foreground-subtle select-none">
             💡 {t('files.jsonlHint')}
           </div>
         ) : null}

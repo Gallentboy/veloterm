@@ -50,7 +50,7 @@ export function AboutCard({ isExiting = false, onClose, okButtonRef, showCloseBu
   return (
     <div
       className={cn(
-        'relative flex h-auto w-64 flex-col overflow-hidden rounded-[12px] bg-[#f4f4f5] p-[22px] pb-3.5 pl-[15px] text-[#1d1d1f] select-none shadow-[0_18px_38px_-10px_rgb(0_0_0/0.38),0_6px_16px_-6px_rgb(0_0_0/0.22)] dark:bg-[#171717] dark:text-[#e8e8e8] dark:shadow-[0_18px_38px_-10px_rgb(0_0_0/0.55),0_6px_16px_-6px_rgb(0_0_0/0.4)]',
+        'relative flex h-auto w-64 flex-col overflow-hidden rounded-[12px] bg-card p-[22px] pb-3.5 pl-[15px] text-foreground select-none shadow-[0_18px_38px_-10px_rgb(0_0_0/0.38),0_6px_16px_-6px_rgb(0_0_0/0.22)] dark:shadow-[0_18px_38px_-10px_rgb(0_0_0/0.55),0_6px_16px_-6px_rgb(0_0_0/0.4)]',
         isExiting ? 'about-card-out' : 'about-card-in',
       )}
       role="dialog"
@@ -62,7 +62,7 @@ export function AboutCard({ isExiting = false, onClose, okButtonRef, showCloseBu
           type="button"
           onClick={onClose}
           aria-label={t('about.close')}
-          className="absolute top-2 right-2 flex size-6 items-center justify-center rounded-md text-[#8a8a8e] transition-colors hover:bg-black/[0.06] hover:text-[#1d1d1f] dark:text-[#9a9a9e] dark:hover:bg-white/10 dark:hover:text-[#e8e8e8]"
+          className="absolute top-2 right-2 flex size-6 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
         >
           <X className="size-3.5" strokeWidth={2} />
         </button>
@@ -75,22 +75,22 @@ export function AboutCard({ isExiting = false, onClose, okButtonRef, showCloseBu
           <SquareTerminal className="size-8" strokeWidth={1.5} />
         </div>
 
-        <h1 className="mt-4 text-[13.5px] leading-[1.18] font-bold tracking-normal">
+        <h1 className="mt-4 text-ui-caption leading-[1.18] font-bold tracking-normal">
           {t('app.name')} {t('about.version')} {version}
         </h1>
 
-        <dl className="mt-[13px] flex flex-col gap-1.5 border-y border-black/[0.07] py-2.5 text-xs leading-[1.25] tabular-nums dark:border-white/10">
+        <dl className="mt-[13px] flex flex-col gap-1.5 border-y border-border py-2.5 text-ui-sm leading-[1.25] tabular-nums">
           {runtimeRows.map((row) => (
             <div key={row.label} className="grid grid-cols-[auto_1fr] items-baseline gap-2.5">
-              <dt className="text-[#8a8a8e] dark:text-[#9a9a9e]">{row.label}</dt>
+              <dt className="text-foreground-subtle">{row.label}</dt>
               <dd className="m-0 text-right">{row.value}</dd>
             </div>
           ))}
         </dl>
 
-        <div className="mt-[13px] flex flex-col gap-2.5 text-[13px] leading-[1.2] tabular-nums text-[#303033] dark:text-[#e2e2e2]">
+        <div className="mt-[13px] flex flex-col gap-2.5 text-ui-caption leading-[1.2] tabular-nums text-foreground">
           <div>
-            <span className="text-[#8a8a8e] dark:text-[#9a9a9e]">{t('about.buildTime')}</span>{' '}
+            <span className="text-foreground-subtle">{t('about.buildTime')}</span>{' '}
             {formatBuildTime(__BUILD_TIME__)}
           </div>
           {isAppleSilicon ? <div>{t('about.appleSilicon')}</div> : null}
@@ -103,7 +103,7 @@ export function AboutCard({ isExiting = false, onClose, okButtonRef, showCloseBu
         ref={okButtonRef}
         type="button"
         onClick={onClose}
-        className="mt-5 h-9 w-full shrink-0 rounded-full bg-[#0a0a0a] text-[13px] font-medium text-[#fafafa] outline-none active:opacity-80 dark:bg-[#fafafa] dark:text-[#0a0a0a]"
+        className="mt-5 h-9 w-full shrink-0 rounded-full bg-foreground text-ui-caption font-medium text-background outline-none active:opacity-80"
       >
         {t('about.ok')}
       </button>

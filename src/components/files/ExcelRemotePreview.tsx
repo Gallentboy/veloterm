@@ -45,48 +45,68 @@ export function ExcelRemotePreview({
   const handleRef = useRef<TransferHandle | null>(null);
   /** 用户主动取消标记 */
   const cancelledRef = useRef(false);
-  /** 组件已卸载标记：丢弃后续进度更新 */
-  const disposedRef = useRef(false);
+  /** 下载运行序号：props 变化/重试/卸载时递增，丢弃过期异步回调 */
+  const runSeqRef = useRef(0);
 
   const startDownload = useCallback(async () => {
+    const runSeq = ++runSeqRef.current;
+    cancelledRef.current = false;
+    // 重试时清理上一次失败遗留的临时文件
+    const prevTemp = localPathRef.current;
+    if (prevTemp) {
+      localPathRef.current = null;
+      void invoke('release_pdf_temp_files', { paths: [prevTemp] }).catch(() => undefined);
+    }
     setStage('downloading');
     setProgress(null);
     setError(null);
-    cancelledRef.current = false;
+    setLocalPath(null);
 
-    // 本地临时路径：文件名带远程路径短哈希，避免同名不同目录互相覆盖
-    const hash = Array.from(remotePath).reduce(
-      (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0),
-      0,
-    );
-    const baseName = fileName || remotePath.split('/').pop() || 'workbook.xlsx';
-    const local = await invoke<string>('pdf_temp_path', {
-      fileName: `${hash.toString(16)}_${baseName}`,
-      kind: 'excel',
-    });
-    localPathRef.current = local;
-
+    let handle: TransferHandle | null = null;
     try {
-      const handle = await downloadRemoteFile(
+      // 本地临时路径：文件名带远程路径短哈希，避免同名不同目录互相覆盖
+      const hash = Array.from(remotePath).reduce(
+        (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0),
+        0,
+      );
+      const baseName = fileName || remotePath.split('/').pop() || 'workbook.xlsx';
+      const local = await invoke<string>('pdf_temp_path', {
+        fileName: `${hash.toString(16)}_${baseName}`,
+        kind: 'excel',
+      });
+      if (runSeq !== runSeqRef.current || cancelledRef.current) {
+        void invoke('release_pdf_temp_files', { paths: [local] }).catch(() => undefined);
+        return;
+      }
+      localPathRef.current = local;
+
+      handle = await downloadRemoteFile(
         sessionId,
         remotePath,
         local,
         (p) => {
-          if (disposedRef.current || cancelledRef.current) return;
+          if (runSeq !== runSeqRef.current || cancelledRef.current) return;
           setProgress(p);
         },
       );
       handleRef.current = handle;
+      if (runSeq !== runSeqRef.current) {
+        handle.cancel();
+        if (handleRef.current === handle) handleRef.current = null;
+        return;
+      }
       await handle.done;
-      if (disposedRef.current || cancelledRef.current) return;
+      if (runSeq !== runSeqRef.current || cancelledRef.current) return;
       setLocalPath(local);
       setStage('ready');
     } catch (e) {
-      if (disposedRef.current || cancelledRef.current) return;
+      if (runSeq !== runSeqRef.current || cancelledRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setStage('error');
     } finally {
-      handleRef.current = null;
+      if (handleRef.current === handle) {
+        handleRef.current = null;
+      }
     }
   }, [sessionId, remotePath, fileName]);
 
@@ -94,22 +114,26 @@ export function ExcelRemotePreview({
     cancelledRef.current = true;
     if (handleRef.current) {
       handleRef.current.cancel();
+      handleRef.current = null;
     }
     setError(t('excel.downloadCancelled', '下载已取消'));
     setStage('error');
   }, [t]);
 
   useEffect(() => {
-    disposedRef.current = false;
     void startDownload();
     return () => {
-      disposedRef.current = true;
+      runSeqRef.current += 1;
+      cancelledRef.current = true;
       if (handleRef.current) {
         handleRef.current.cancel();
+        handleRef.current = null;
       }
-      if (localPathRef.current) {
+      const path = localPathRef.current;
+      localPathRef.current = null;
+      if (path) {
         void invoke('release_pdf_temp_files', {
-          paths: [localPathRef.current],
+          paths: [path],
         }).catch(() => undefined);
       }
     };

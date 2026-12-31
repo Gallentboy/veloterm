@@ -3,6 +3,11 @@ import { CanvasAddon } from '@xterm/addon-canvas';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { SearchAddon } from '@xterm/addon-search';
 import type { ITheme, Terminal as XTerm } from '@xterm/xterm';
+import type {
+  Osc133TrackerState,
+  SafetyInputTracker,
+} from '@/services/safetyGuardService';
+import { mergeTerminalTheme } from './terminalTheme';
 import {
   degradeFromWebgl,
   selectRenderer,
@@ -50,12 +55,34 @@ export interface TerminalSessionRegistryEntry {
   toggleRecording?: () => void;
   /** 当异步 `transport.create` 完成分配 `terminalId` 时通知当前挂载的组件实例 */
   onTerminalIdReady?: (terminalId: number) => void;
-  dispose: () => void;
+  /** OSC 133 shell integration 状态（与 xterm 实例同生命周期，跨挂载共享） */
+  osc133Tracker?: Osc133TrackerState;
+  /** 安全输入行跟踪器（跨挂载保留未提交的命令行缓冲） */
+  safetyTracker?: SafetyInputTracker;
+  /** ZMODEM 传输期输入锁（与 xterm 实例同生命周期，供持久输出通道/重挂载读取） */
+  zmodemLocked?: boolean;
+  /** 当前挂载实例绑定的输入监听（onData/onBinary/快捷键）清理器 */
+  inputBinding?: { dispose: () => void };
+  /** 彻底销毁会话：`preserveSnapshot` 为 true（重连路径）时保留滚动缓冲快照 */
+  dispose: (options?: { preserveSnapshot?: boolean }) => void;
 }
 
 const sessions = new Map<number, TerminalSessionRegistryEntry>();
 /** 按最近激活顺序排列的拥有活跃 WebglAddon 的 sessionId 列表（队尾为最近使用） */
 const webglLruKeys: number[] = [];
+const registryListeners = new Set<() => void>();
+let themeObserver: MutationObserver | null = null;
+let themeRefreshQueued = false;
+
+function emitRegistryChange(): void {
+  for (const listener of [...registryListeners]) {
+    try {
+      listener();
+    } catch (error) {
+      console.warn('[terminalSessionRegistry] listener failed:', error);
+    }
+  }
+}
 
 let stashDiv: HTMLDivElement | null = null;
 
@@ -214,18 +241,20 @@ function ensureEntryRenderer(
   return 'dom';
 }
 
-function releaseEntry(key: number): void {
+function releaseEntry(key: number, options?: { preserveSnapshot?: boolean }): void {
   const entry = sessions.get(key);
   if (!entry) return;
   disposeEntryWebgl(entry);
   disposeEntryCanvas(entry);
   sessions.delete(key);
   try {
-    entry.dispose();
+    entry.dispose(options);
   } catch (error) {
     console.warn('[terminalSessionRegistry] release dispose failed', error);
   }
   entry.hostEl.remove();
+  maybeDisconnectThemeObserver();
+  emitRegistryChange();
 }
 
 type XTermCoreWithRenderService = {
@@ -248,6 +277,57 @@ function syncEntryRendererModel(entry: TerminalSessionRegistryEntry): void {
   }
 }
 
+/** 主题切换统一广播：合并主题按主题签名缓存，全部会话各赋一次值；
+ *  WebGL 图集只清理一次，且仅对实际挂载 WebGL 的会话同步渲染模型 */
+function applyThemeToAllSessions(): void {
+  for (const entry of sessions.values()) {
+    try {
+      entry.term.options.theme = mergeTerminalTheme(entry.profileTheme);
+    } catch (error) {
+      console.warn('[terminalSessionRegistry] theme update failed:', error);
+    }
+  }
+  let atlasCleared = false;
+  for (const entry of sessions.values()) {
+    if (!entry.webglAddon) continue;
+    if (!atlasCleared) {
+      try {
+        entry.webglAddon.clearTextureAtlas();
+      } catch {
+        // 忽略图集清理异常
+      }
+      atlasCleared = true;
+    }
+    syncEntryRendererModel(entry);
+  }
+}
+
+function scheduleThemeRefresh(): void {
+  if (themeRefreshQueued) return;
+  themeRefreshQueued = true;
+  queueMicrotask(() => {
+    themeRefreshQueued = false;
+    applyThemeToAllSessions();
+  });
+}
+
+function ensureThemeObserver(): void {
+  if (themeObserver || typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    return;
+  }
+  themeObserver = new MutationObserver(scheduleThemeRefresh);
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class', 'data-theme-preset'],
+  });
+}
+
+function maybeDisconnectThemeObserver(): void {
+  if (sessions.size > 0 || !themeObserver) return;
+  themeObserver.disconnect();
+  themeObserver = null;
+}
+
 export const terminalSessionRegistry = {
   has(key: number): boolean {
     return sessions.has(key);
@@ -259,6 +339,24 @@ export const terminalSessionRegistry = {
 
   register(key: number, entry: TerminalSessionRegistryEntry): void {
     sessions.set(key, entry);
+    ensureThemeObserver();
+    emitRegistryChange();
+  },
+
+  /** 订阅注册表变化（terminalId 就绪、会话注册/释放等）；返回取消订阅函数 */
+  subscribe(listener: () => void): () => void {
+    registryListeners.add(listener);
+    return () => {
+      registryListeners.delete(listener);
+    };
+  },
+
+  /** 写入异步就绪的后端 terminalId，并通知订阅者（联动组同步等） */
+  updateTerminalId(key: number, terminalId: number): void {
+    const entry = sessions.get(key);
+    if (!entry || entry.terminalId === terminalId) return;
+    entry.terminalId = terminalId;
+    emitRegistryChange();
   },
 
   /**
@@ -299,6 +397,7 @@ export const terminalSessionRegistry = {
       // 忽略图集清理异常
     }
     for (const peer of sessions.values()) {
+      if (!peer.webglAddon) continue;
       syncEntryRendererModel(peer);
     }
   },
@@ -337,9 +436,10 @@ export const terminalSessionRegistry = {
     stash.appendChild(entry.hostEl);
   },
 
-  /** 显式关闭某个终端 Tab 或进程退出时调用，彻底释放资源 */
-  release(key: number): void {
-    releaseEntry(key);
+  /** 显式关闭某个终端 Tab 或进程退出时调用，彻底释放资源；
+   * `preserveSnapshot: true` 仅用于重连路径（保留滚动缓冲快照），关闭 Tab 传 false 免残留 */
+  release(key: number, options?: { preserveSnapshot?: boolean }): void {
+    releaseEntry(key, options);
   },
 
   /** 获取指定前端会话对应的后端 terminalId */

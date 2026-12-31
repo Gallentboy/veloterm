@@ -317,6 +317,11 @@ pub async fn resolve(
                         packaging: sanitize_type(d.type_.as_deref()),
                         classifier: sanitize_classifier(&d.classifier),
                     };
+                    // 坐标分量校验（防 POM 中的恶意坐标造成路径穿越 / URL 注入）
+                    if let Err(e) = child_coord.validate() {
+                        local_failures.push((format!("{}:{}", d.group, d.artifact), e.to_string()));
+                        continue;
+                    }
                     let mut child_exclusions = exclusions.clone();
                     child_exclusions.extend(d.exclusions.iter().cloned());
                     children.push((child_coord, inherited, child_exclusions, managed_from));
@@ -560,13 +565,23 @@ fn decl_to_coord(d: &DepDecl) -> Option<Coordinate> {
     if d.scope.as_deref() == Some("system") {
         return None;
     }
-    Some(Coordinate {
+    let coord = Coordinate {
         group: d.group.clone(),
         artifact: d.artifact.clone(),
         version: d.version.clone().unwrap_or_default(),
         packaging: sanitize_type(d.type_.as_deref()),
         classifier: sanitize_classifier(&d.classifier),
-    })
+    };
+    if let Err(e) = coord.validate() {
+        log::warn(format!(
+            "skipping dependency with invalid coordinate {}: {}: {}",
+            d.display(),
+            coord.version,
+            e
+        ));
+        return None;
+    }
+    Some(coord)
 }
 
 /// type/packaging 含未解析属性（`${...}`，如某些 POM 的 `${packaging.type}` 定义在

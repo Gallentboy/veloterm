@@ -104,7 +104,7 @@ export function CommandParamDialog({ record, onClose }: CommandParamDialogProps)
                 <TextInput
                   value={values[name] ?? ''}
                   onChange={(e) => setValues((prev) => ({ ...prev, [name]: e.target.value }))}
-                  placeholder={param?.example || param?.description || '输入参数值'}
+                  placeholder={param?.example || param?.description || t('commands.paramValuePlaceholder', '输入参数值')}
                 />
                 {param?.description ? (
                   <span className="text-ui-xs text-foreground-subtlest">{param.description}</span>

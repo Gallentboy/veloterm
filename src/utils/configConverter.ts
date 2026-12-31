@@ -8,24 +8,28 @@ function isPlainObject(val: unknown): val is Record<string, unknown> {
 
 /** 递归将任意 JSON/YAML 值拍平为 Spring Boot 风格的 .properties 键值对 */
 export function flattenToProperties(value: unknown, prefix = '', out: string[] = []): string {
+  appendProperties(value, prefix, out);
+  return out.join('\n');
+}
+
+/** 仅向 out 追加键值行（不做 join，避免深层递归/大输入下的 O(n²) 字符串拼接） */
+function appendProperties(value: unknown, prefix: string, out: string[]): void {
   if (Array.isArray(value)) {
     value.forEach((item, idx) => {
-      const nextKey = `${prefix}[${idx}]`;
-      flattenToProperties(item, nextKey, out);
+      appendProperties(item, `${prefix}[${idx}]`, out);
     });
-    return out.join('\n');
+    return;
   }
   if (isPlainObject(value)) {
     const keys = Object.keys(value);
     if (keys.length === 0 && prefix) {
       out.push(`${prefix}=`);
-      return out.join('\n');
+      return;
     }
     for (const k of keys) {
-      const nextKey = prefix ? `${prefix}.${k}` : k;
-      flattenToProperties(value[k], nextKey, out);
+      appendProperties(value[k], prefix ? `${prefix}.${k}` : k, out);
     }
-    return out.join('\n');
+    return;
   }
   if (prefix) {
     const strVal =
@@ -34,7 +38,6 @@ export function flattenToProperties(value: unknown, prefix = '', out: string[] =
         : String(value).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n');
     out.push(`${prefix}=${strVal}`);
   }
-  return out.join('\n');
 }
 
 function parseScalarPropertyValue(raw: string): unknown {

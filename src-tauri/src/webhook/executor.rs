@@ -152,13 +152,48 @@ fn tail_4kb(s: &str) -> String {
     if s.len() <= MAX_BYTES {
         s.to_string()
     } else {
-        let truncated = &s[s.len() - MAX_BYTES..];
-        format!("... [截断，仅保留尾部 4KB]\n{}", clean_utf8_tail(truncated))
+        // 从 s.len() - MAX_BYTES 起步向后找字符边界：中文等多字节字符不能从中间
+        // 切开，否则对 &str 切片会直接触发 UTF-8 boundary panic
+        let mut start = s.len() - MAX_BYTES;
+        while start < s.len() && !s.is_char_boundary(start) {
+            start += 1;
+        }
+        format!("... [截断，仅保留尾部 4KB]\n{}", &s[start..])
     }
 }
 
-fn clean_utf8_tail(slice: &str) -> &str {
-    slice
+/// 子进程/SSH 输出捕获上限：只保留尾部 64KB（最终入库再经 tail_4kb 截到 4KB）
+const CAPTURE_TAIL_BYTES: usize = 64 * 1024;
+
+/// 读取流并只保留尾部 `cap` 字节：持续排空管道（避免子进程写满管道阻塞），
+/// 同时丢弃头部防止海量输出把内存打爆
+async fn read_tail_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let Some(bytes) = chunk.get(..n) else { break };
+                buf.extend_from_slice(bytes);
+                if buf.len() > cap * 2 {
+                    let excess = buf.len() - cap;
+                    buf.drain(..excess);
+                }
+            }
+        }
+    }
+    buf
+}
+
+/// 将 SSH 分片追加进尾部缓冲（超过 2*cap 时裁掉头部，只留尾部 cap 字节）
+fn push_tail_bytes(buf: &mut Vec<u8>, data: &[u8], cap: usize) {
+    buf.extend_from_slice(data);
+    if buf.len() > cap * 2 {
+        let excess = buf.len() - cap;
+        buf.drain(..excess);
+    }
 }
 
 /// 递归将 JSON 展平为点分属性（如 body.repository.name, body.ref）
@@ -282,20 +317,38 @@ pub fn interpolate_template(
         }
     }
 
-    // 环境变量字典：只保留合法标识符命名，点分属性转下划线（如 body.ref -> VELO_BODY_REF, prev.stdout -> VELO_PREV_STDOUT）
+    // 环境变量字典：只保留合法标识符命名，点分属性转下划线（如 body.ref -> VELO_BODY_REF, prev.stdout -> VELO_PREV_STDOUT）。
+    // 查询参数/请求头名称完全由外部请求控制，必须净化为 [A-Za-z0-9_]，
+    // 否则会被拼进 `export KEY='...'` 或子进程环境变量导致注入/非法环境名。
     let mut env_map = HashMap::new();
     for (k, v) in vars {
-        let safe_key = format!(
-            "VELO_{}",
-            k.replace('.', "_")
-                .replace('[', "_")
-                .replace(']', "")
-                .to_uppercase()
-        );
-        env_map.insert(safe_key, v);
+        env_map.insert(sanitize_env_var_key(&k), v);
     }
 
     (final_cmd, env_map)
+}
+
+/// 将模板变量名规范化为合法 Shell 环境变量名（`VELO_` 前缀 + 仅 [A-Z0-9_]）
+fn sanitize_env_var_key(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 5);
+    out.push_str("VELO_");
+    for ch in key.chars() {
+        match ch {
+            '.' | '[' => out.push('_'),
+            ']' => {}
+            c if c.is_ascii_alphanumeric() => out.push(c.to_ascii_uppercase()),
+            c if c == '_' => out.push('_'),
+            _ => out.push('_'),
+        }
+    }
+    out
+}
+
+/// 严格校验 Shell 标识符（首字符非数字），用于 export 前的最终防线
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// 执行 WebHook 绑定的动作或链式流水线
@@ -506,6 +559,8 @@ async fn exec_local_step(
 
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    // 超时/提前返回（future 被 drop）时自动杀死子进程，避免残留后台进程
+    cmd.kill_on_drop(true);
 
     let mut child = cmd.spawn().map_err(|e| format!("启动本地命令失败: {e}"))?;
 
@@ -513,29 +568,31 @@ async fn exec_local_step(
     let stderr_pipe = child.stderr.take();
 
     let read_and_wait = async {
-        use tokio::io::AsyncReadExt;
-        let mut stdout_buf = Vec::new();
-        let mut stderr_buf = Vec::new();
-        let (r1, r2) = tokio::join!(
-            async {
-                if let Some(mut p) = stdout_pipe {
-                    let _ = p.read_to_end(&mut stdout_buf).await;
-                }
-            },
-            async {
-                if let Some(mut p) = stderr_pipe {
-                    let _ = p.read_to_end(&mut stderr_buf).await;
-                }
+        let stdout_fut = async move {
+            match stdout_pipe {
+                Some(p) => read_tail_capped(p, CAPTURE_TAIL_BYTES).await,
+                None => Vec::new(),
             }
-        );
-        let _ = (r1, r2);
-        child.wait().await.map(|status| (status, stdout_buf, stderr_buf))
+        };
+        let stderr_fut = async move {
+            match stderr_pipe {
+                Some(p) => read_tail_capped(p, CAPTURE_TAIL_BYTES).await,
+                None => Vec::new(),
+            }
+        };
+        let (stdout_bytes, stderr_bytes) = tokio::join!(stdout_fut, stderr_fut);
+        child.wait().await.map(|status| (status, stdout_bytes, stderr_bytes))
     };
 
-    let (status, stdout_bytes, stderr_bytes) = tokio::time::timeout(timeout, read_and_wait)
-        .await
-        .map_err(|_| format!("本地命令执行超时（>{}s）", timeout.as_secs()))?
-        .map_err(|e| format!("等待命令退出失败: {e}"))?;
+    let (status, stdout_bytes, stderr_bytes) = match tokio::time::timeout(timeout, read_and_wait).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Err(format!("等待命令退出失败: {e}")),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(format!("本地命令执行超时（>{}s）", timeout.as_secs()));
+        }
+    };
 
     let stdout_str = String::from_utf8_lossy(&stdout_bytes);
     let stderr_str = String::from_utf8_lossy(&stderr_bytes);
@@ -588,17 +645,20 @@ async fn exec_ssh_step(
     .await
     .map_err(|e| format!("SSH 连接失败: {e}"))?;
 
-    use tokio::io::AsyncReadExt;
-    let channel = tokio::time::timeout(timeout, conn.0.channel_open_session())
+    let mut channel = tokio::time::timeout(timeout, conn.0.channel_open_session())
         .await
         .map_err(|_| format!("SSH 打开通道超时（>{}s）", timeout.as_secs()))?
         .map_err(|e| format!("打开 SSH 通道失败: {e}"))?;
 
     let (cmd_text, env_vars) = interpolate_template(&step.command_text, ctx, prev, false);
 
-    // 在 Unix 环境下注入 export VAR='VAL'
+    // 在 Unix 环境下注入 export VAR='VAL'（key 已在 interpolate_template 净化为合法标识符；
+    // 此处再做一次严格校验作为最终防线）
     let mut export_prefix = String::new();
     for (k, v) in env_vars {
+        if !is_valid_env_key(&k) {
+            continue;
+        }
         let escaped_v = v.replace('\'', "'\\''");
         export_prefix.push_str(&format!("export {k}='{escaped_v}'; "));
     }
@@ -609,23 +669,40 @@ async fn exec_ssh_step(
         .await
         .map_err(|e| format!("发送 SSH 命令失败: {e}"))?;
 
-    let mut stream = channel.into_stream();
-    let mut stdout_buf = String::new();
-
-    tokio::time::timeout(timeout, stream.read_to_string(&mut stdout_buf))
-        .await
-        .map_err(|_| format!("SSH 命令执行超时（>{}s）", timeout.as_secs()))?
-        .map_err(|e| format!("读取 SSH 输出失败: {e}"))?;
-
-    conn.0
+    // 与 sftp_exec_capture_status 同型：wait() 循环分别收集 Data / ExtendedData，
+    // 并捕获远端进程真实退出码
+    let mut stdout_buf: Vec<u8> = Vec::new();
+    let mut stderr_buf: Vec<u8> = Vec::new();
+    let mut exit_code: Option<u32> = None;
+    let wait_result = tokio::time::timeout(timeout, async {
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Data { ref data }) => {
+                    push_tail_bytes(&mut stdout_buf, data, CAPTURE_TAIL_BYTES);
+                }
+                Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
+                    push_tail_bytes(&mut stderr_buf, data, CAPTURE_TAIL_BYTES);
+                }
+                Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                    exit_code = Some(exit_status);
+                }
+                Some(russh::ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            }
+        }
+    })
+    .await;
+    drop(channel);
+    let _ = conn
+        .0
         .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await
-        .ok();
+        .await;
+    wait_result.map_err(|_| format!("SSH 命令执行超时（>{}s）", timeout.as_secs()))?;
 
     Ok(ExecOutput {
-        exit_code: Some(0),
-        stdout: tail_4kb(&stdout_buf),
-        stderr: String::new(),
+        exit_code: exit_code.map(|c| c as i32),
+        stdout: tail_4kb(&String::from_utf8_lossy(&stdout_buf)),
+        stderr: tail_4kb(&String::from_utf8_lossy(&stderr_buf)),
     })
 }
 

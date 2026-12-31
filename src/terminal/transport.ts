@@ -508,6 +508,9 @@ export class MockEchoTerminalTransport implements ITerminalTransport {
  * 同时承载本地 `portable-pty` 进程与未来的远程 `russh` 会话。
  */
 export class TauriChannelTerminalTransport implements ITerminalTransport {
+  /** 每终端一条写链：保证 onData 逐块写入按序到达，避免并发 invoke 乱序 */
+  private writeQueues = new Map<number, Promise<void>>();
+
   async create(params: TerminalCreateParams): Promise<TerminalCreateResult> {
     const onExit = new Channel<number>((exitCode) => {
       params.onExit?.(exitCode);
@@ -527,9 +530,10 @@ export class TauriChannelTerminalTransport implements ITerminalTransport {
     });
   }
 
-  async write({ id, data }: TerminalWriteParams): Promise<void> {
+  write({ id, data }: TerminalWriteParams): Promise<void> {
     // 性能优化：将 Uint8Array 编码为紧凑 Base64 字符串而非 Array.from 的巨型 number[] 数组，
-    // 消除 V8 为每个字节分配浮点数对象的堆内存暴增与庞大 JSON 序列化开销
+    // 消除 V8 为每个字节分配浮点数对象的堆内存暴增与庞大 JSON 序列化开销。
+    // 编码在入队前同步完成，确保调用时刻的字节快照不被后续复用/修改影响。
     const CHUNK_SIZE = 0x8000;
     let base64 = '';
     if (data.length < CHUNK_SIZE) {
@@ -551,10 +555,31 @@ export class TauriChannelTerminalTransport implements ITerminalTransport {
       base64 = btoa(slices.join(''));
     }
 
-    await invoke('terminal_write', {
-      id,
-      data: base64,
+    const previous = this.writeQueues.get(id) ?? Promise.resolve();
+    const queued: Promise<void> = previous
+      .catch(() => undefined)
+      .then(() =>
+        invoke('terminal_write', {
+          id,
+          data: base64,
+        }).then(() => undefined),
+      );
+    // 队列内部吞掉失败（不阻塞后续写入），返回给调用方的 promise 仍保留拒绝
+    // 以便调用方感知；同时挂一个 noop 拒绝处理器避免「即发即忘」调用成为未处理拒绝。
+    queued.catch(() => undefined);
+    const settled = queued.then(
+      () => undefined,
+      (error) => {
+        console.warn('[terminalTransport] terminal_write failed:', error);
+      },
+    );
+    this.writeQueues.set(id, settled);
+    void settled.finally(() => {
+      if (this.writeQueues.get(id) === settled) {
+        this.writeQueues.delete(id);
+      }
     });
+    return queued;
   }
 
   async resize({ id, cols, rows }: TerminalResizeParams): Promise<void> {
@@ -567,6 +592,7 @@ export class TauriChannelTerminalTransport implements ITerminalTransport {
 
   async dispose({ id }: TerminalDisposeParams): Promise<void> {
     await invoke('terminal_dispose', { id });
+    this.writeQueues.delete(id);
   }
 }
 

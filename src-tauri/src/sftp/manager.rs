@@ -88,6 +88,43 @@ async fn connect_sftp_inner(
     let session = Arc::new(connection.0);
     let mut active_rx = connection.1;
 
+    let channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("Failed to open SSH channel for SFTP: {e}"))?;
+
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(|e| format!("Failed to request 'sftp' subsystem: {e}"))?;
+
+    let stream = channel.into_stream();
+    // 并发在途写请求数提升至 32（库默认 8）：高延迟链路下填满写流水线，
+    // 配合 512KB 单块 write_all 一次可压入 ~16×32KB 写包，显著提升上传/复制吞吐。
+    let sftp_config = russh_sftp::client::Config {
+        max_concurrent_writes: crate::sftp::transfer::SFTP_MAX_CONCURRENT_WRITES,
+        ..Default::default()
+    };
+    let sftp_session = russh_sftp::client::SftpSession::new_with_config(stream, sftp_config)
+        .await
+        .map_err(|e| format!("Failed to initialize SFTP session: {e}"))?;
+    let client = Arc::new(sftp_session);
+
+    // 提供 state + session_id 时立即登记缓存（live_tail / server_ops / http_client
+    // 等共用一个会话入口：调用方随后 get_sftp_ssh_handle 才能命中，也避免连接泄漏）
+    if let (Some(state), Some(sid)) = (state, session_id) {
+        state
+            .clients
+            .lock()
+            .await
+            .insert(sid.to_string(), Arc::clone(&client));
+        state
+            .ssh_handles
+            .lock()
+            .await
+            .insert(sid.to_string(), Arc::clone(&session));
+    }
+
     // 保持连接事件接收协程；若提供了 state 与 session_id，则在连接断开或收到 Disconnect 时自动清理缓存并广播断开
     let state_opt = state.cloned();
     let session_id_opt = session_id.map(|s| s.to_string());
@@ -112,28 +149,7 @@ async fn connect_sftp_inner(
         }
     });
 
-    let channel = session
-        .channel_open_session()
-        .await
-        .map_err(|e| format!("Failed to open SSH channel for SFTP: {e}"))?;
-
-    channel
-        .request_subsystem(true, "sftp")
-        .await
-        .map_err(|e| format!("Failed to request 'sftp' subsystem: {e}"))?;
-
-    let stream = channel.into_stream();
-    // 并发在途写请求数提升至 32（库默认 8）：高延迟链路下填满写流水线，
-    // 配合 512KB 单块 write_all 一次可压入 ~16×32KB 写包，显著提升上传/复制吞吐。
-    let sftp_config = russh_sftp::client::Config {
-        max_concurrent_writes: crate::sftp::transfer::SFTP_MAX_CONCURRENT_WRITES,
-        ..Default::default()
-    };
-    let sftp_session = russh_sftp::client::SftpSession::new_with_config(stream, sftp_config)
-        .await
-        .map_err(|e| format!("Failed to initialize SFTP session: {e}"))?;
-
-    Ok((Arc::new(sftp_session), session))
+    Ok((client, session))
 }
 
 /// 在 SFTP 连接的 SSH 句柄上开独立 exec 通道执行一次性命令并捕获输出
@@ -167,6 +183,26 @@ pub async fn sftp_exec_capture(
     Ok(output)
 }
 
+/// 旁路 exec 输出默认上限（字节）：防止远端无限输出（如 `yes`/巨大日志）
+/// 把内存拖垮；超限后继续排空通道（防远端写阻塞）但丢弃多余字节。
+pub const EXEC_CAPTURE_MAX_BYTES: usize = 1024 * 1024;
+
+/// 一次性解码收集到的输出字节；截断时裁掉尾部半截多字节序列，避免
+/// 把截断点误解成 U+FFFD。
+fn decode_captured_bytes(bytes: &[u8], truncated: bool) -> String {
+    if !truncated {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(_) => String::from_utf8_lossy(bytes).into_owned(),
+        Err(e) if e.error_len().is_none() => {
+            let valid = bytes.get(..e.valid_up_to()).unwrap_or_default();
+            String::from_utf8_lossy(valid).into_owned()
+        }
+        Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// sftp_exec_capture 的退出码变体：用 channel.wait() 循环收
 /// Data/ExtendedData/ExitStatus（模式对齐终端侧 channel_session），通道关闭
 /// 或收到 Close 后返回 (stdout+stderr 合并输出, 退出码)。退出码缺省 None
@@ -177,6 +213,29 @@ pub async fn sftp_exec_capture_status(
     command: &str,
     timeout_secs: u64,
 ) -> Result<(String, Option<u32>), String> {
+    let (output, exit_code, truncated) =
+        sftp_exec_capture_status_limited(ssh, command, timeout_secs, EXEC_CAPTURE_MAX_BYTES)
+            .await?;
+    let output = if truncated {
+        format!(
+            "{output}\n[输出超过 {} KB 已截断，完整内容请重定向到文件]",
+            EXEC_CAPTURE_MAX_BYTES / 1024
+        )
+    } else {
+        output
+    };
+    Ok((output, exit_code))
+}
+
+/// 带输出上限的旁路执行变体：返回 (输出, 退出码, 是否超限截断)。
+/// 输出按字节累计（UTF-8 在读取结束后一次性解码，避免跨 chunk 撕裂多字节
+/// 序列）；达到 max_bytes 后丢弃后续字节但继续排空通道直至退出。
+pub async fn sftp_exec_capture_status_limited(
+    ssh: &SftpSshHandle,
+    command: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(String, Option<u32>, bool), String> {
     let channel = tokio::time::timeout(
         std::time::Duration::from_secs(8),
         ssh.channel_open_session(),
@@ -189,18 +248,26 @@ pub async fn sftp_exec_capture_status(
         .await
         .map_err(|e| format!("执行旁路命令失败: {e}"))?;
     let mut channel = channel;
-    let mut output = String::new();
+    let mut output_bytes: Vec<u8> = Vec::new();
+    let mut truncated = false;
     let mut exit_code: Option<u32> = None;
     let deadline = tokio::time::Duration::from_secs(timeout_secs);
     let result = tokio::time::timeout(deadline, async {
         loop {
             // russh 0.63：wait() 直接返回 Option<ChannelMsg>（None = 通道关闭）
             match channel.wait().await {
-                Some(russh::ChannelMsg::Data { ref data }) => {
-                    output.push_str(&String::from_utf8_lossy(data));
-                }
-                Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
-                    output.push_str(&String::from_utf8_lossy(data));
+                Some(russh::ChannelMsg::Data { ref data })
+                | Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
+                    let remaining = max_bytes.saturating_sub(output_bytes.len());
+                    if remaining == 0 {
+                        truncated = true;
+                    } else if data.len() > remaining {
+                        output_bytes
+                            .extend_from_slice(data.get(..remaining).unwrap_or_default());
+                        truncated = true;
+                    } else {
+                        output_bytes.extend_from_slice(data);
+                    }
                 }
                 Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
                     exit_code = Some(exit_status);
@@ -209,11 +276,15 @@ pub async fn sftp_exec_capture_status(
                 Some(_) => {}
             }
         }
-        Ok(())
+        Ok::<(), String>(())
     })
     .await;
     match result {
-        Ok(Ok(())) => Ok((output, exit_code)),
+        Ok(Ok(())) => Ok((
+            decode_captured_bytes(&output_bytes, truncated),
+            exit_code,
+            truncated,
+        )),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("旁路命令超时：读取输出失败".to_string()),
     }
@@ -250,17 +321,27 @@ pub async fn sftp_exec_with_stdin(
         .eof()
         .await
         .map_err(|e| format!("发送 EOF 失败: {e}"))?;
-    let mut output = String::new();
+    let mut output_bytes: Vec<u8> = Vec::new();
+    let mut output_truncated = false;
     let mut exit_code: Option<u32> = None;
     let deadline = tokio::time::Duration::from_secs(timeout_secs);
     let result = tokio::time::timeout(deadline, async {
         loop {
             match channel.wait().await {
-                Some(russh::ChannelMsg::Data { ref data }) => {
-                    output.push_str(&String::from_utf8_lossy(data));
-                }
-                Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
-                    output.push_str(&String::from_utf8_lossy(data));
+                Some(russh::ChannelMsg::Data { ref data })
+                | Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
+                    // sudo 读文件上限 5MB+1；留 8MB 硬上限防异常输出撑爆内存
+                    const STDIN_EXEC_MAX_BYTES: usize = 8 * 1024 * 1024;
+                    let remaining = STDIN_EXEC_MAX_BYTES.saturating_sub(output_bytes.len());
+                    if remaining == 0 {
+                        output_truncated = true;
+                    } else if data.len() > remaining {
+                        output_bytes
+                            .extend_from_slice(data.get(..remaining).unwrap_or_default());
+                        output_truncated = true;
+                    } else {
+                        output_bytes.extend_from_slice(data);
+                    }
                 }
                 Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
                     exit_code = Some(exit_status);
@@ -269,11 +350,11 @@ pub async fn sftp_exec_with_stdin(
                 Some(_) => {}
             }
         }
-        Ok(())
+        Ok::<(), String>(())
     })
     .await;
     match result {
-        Ok(Ok(())) => Ok((output, exit_code)),
+        Ok(Ok(())) => Ok((decode_captured_bytes(&output_bytes, output_truncated), exit_code)),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("旁路命令超时：读取输出失败".to_string()),
     }
@@ -394,7 +475,9 @@ pub async fn get_or_connect_sftp(
         );
         let started = std::time::Instant::now();
         let chain = resolve_host_chain(host_id)?;
-        let (client, ssh) = match connect_sftp_with_state(state, session_id, chain).await {
+        // connect_sftp_with_state 内部已登记 clients/ssh_handles；不再二次
+        // 插入，避免 drainer 抢先驱逐后又把死连接写回缓存
+        let (client, _ssh) = match connect_sftp_with_state(state, session_id, chain).await {
             Ok(c) => c,
             Err(e) => {
                 state.emit_sftp(
@@ -416,13 +499,6 @@ pub async fn get_or_connect_sftp(
             "",
             None,
         );
-        let mut clients = state.clients.lock().await;
-        clients.insert(session_id.to_string(), Arc::clone(&client));
-        state
-            .ssh_handles
-            .lock()
-            .await
-            .insert(session_id.to_string(), ssh);
         // 新建（含断线重连）成功后，顺带清理该会话超龄的孤儿断点临时文件
         cleanup_stale_temp_files_for(state, session_id, &client).await;
         return Ok(client);

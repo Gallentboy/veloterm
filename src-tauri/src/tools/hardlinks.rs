@@ -20,10 +20,11 @@
 
 use tools_catalog::all_commands;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 单个命令链接的处理结果
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkOutcome {
     /// 不存在，已创建硬链接
     Created,
@@ -33,8 +34,8 @@ pub enum LinkOutcome {
     RecreatedStale,
     /// 源二进制不存在（如 dev 模式未编译 coreutils），整体跳过
     SkippedNoSource,
-    /// 创建/删除失败（如文件系统不支持硬链接）
-    Failed,
+    /// 创建/替换失败（附带 IO 错误明细，供启动日志排查）
+    Failed(String),
 }
 
 /// 命令名 → 链接文件名（Windows 下带 `.exe` 后缀）
@@ -79,8 +80,23 @@ fn mtime_ns(meta: &fs::Metadata) -> u128 {
         .unwrap_or(0)
 }
 
+/// 临时硬链接路径（同目录同文件系统，rename 才是原子替换）
+fn temp_link_path(tools_dir: &Path, cmd: &str) -> PathBuf {
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    tools_dir.join(format!(
+        ".{}.{}-{}.veloterm-link.tmp",
+        link_file_name(cmd),
+        std::process::id(),
+        n
+    ))
+}
+
 /// 确保每个命令在 `tools_dir` 下都有指向 `source_bin` 的硬链接（幂等）。
 /// 永不 panic：任何文件系统错误都记录为 `Failed` 并继续处理其余命令。
+///
+/// 重建采用「先建临时硬链接 → rename 原子覆盖」：renames 失败时旧链接
+/// 仍完整保留（旧实现先删旧再建，创建失败就会丢失可用的工作链接）。
 pub fn ensure_tool_links(source_bin: &Path, tools_dir: &Path) -> Vec<(&'static str, LinkOutcome)> {
     let commands = all_commands();
     let Some(source_id) = file_id(source_bin) else {
@@ -90,7 +106,14 @@ pub fn ensure_tool_links(source_bin: &Path, tools_dir: &Path) -> Vec<(&'static s
             .collect();
     };
 
-    let _ = fs::create_dir_all(tools_dir);
+    if let Err(e) = fs::create_dir_all(tools_dir) {
+        let detail = format!("create dir {}: {e}", tools_dir.display());
+        log::warn!("[tools] 创建工具目录失败: {detail}");
+        return commands
+            .iter()
+            .map(|cmd| (*cmd, LinkOutcome::Failed(detail.clone())))
+            .collect();
+    }
     commands
         .iter()
         .map(|cmd| {
@@ -101,15 +124,51 @@ pub fn ensure_tool_links(source_bin: &Path, tools_dir: &Path) -> Vec<(&'static s
                 return (*cmd, LinkOutcome::KeptExisting);
             }
 
-            // 不存在 → 创建；存在但身份不符 → 升级残留，删除后重建
+            // 不存在 → 创建；存在但身份不符 → 升级残留，原子替换
             let had_stale_entry = link.symlink_metadata().is_ok();
-            if had_stale_entry && fs::remove_file(&link).is_err() {
-                return (*cmd, LinkOutcome::Failed);
+            let temp = temp_link_path(tools_dir, cmd);
+            if let Err(e) = fs::hard_link(source_bin, &temp) {
+                return (
+                    *cmd,
+                    LinkOutcome::Failed(format!(
+                        "hard_link {} -> {}: {e}",
+                        source_bin.display(),
+                        temp.display()
+                    )),
+                );
             }
-            let outcome = match fs::hard_link(source_bin, &link) {
-                Ok(()) if had_stale_entry => LinkOutcome::RecreatedStale,
-                Ok(()) => LinkOutcome::Created,
-                Err(_) => LinkOutcome::Failed,
+            let outcome = match fs::rename(&temp, &link) {
+                Ok(()) => {
+                    if had_stale_entry {
+                        LinkOutcome::RecreatedStale
+                    } else {
+                        LinkOutcome::Created
+                    }
+                }
+                Err(first_err) => {
+                    // 部分平台（如 Windows 目标被占用）rename 不覆盖已有文件：
+                    // 退回删旧再 rename（临时链接已备好，失败窗口极小且错因可查）
+                    if had_stale_entry && fs::remove_file(&link).is_ok() {
+                        match fs::rename(&temp, &link) {
+                            Ok(()) => LinkOutcome::RecreatedStale,
+                            Err(second_err) => {
+                                let _ = fs::remove_file(&temp);
+                                LinkOutcome::Failed(format!(
+                                    "rename {} -> {}: {first_err}; retry after remove: {second_err}",
+                                    temp.display(),
+                                    link.display()
+                                ))
+                            }
+                        }
+                    } else {
+                        let _ = fs::remove_file(&temp);
+                        LinkOutcome::Failed(format!(
+                            "rename {} -> {}: {first_err}",
+                            temp.display(),
+                            link.display()
+                        ))
+                    }
+                }
             };
             (*cmd, outcome)
         })
@@ -131,13 +190,13 @@ pub fn ensure_installed_tools() {
     let tools_dir = app_dir.join("tools");
     let results = ensure_tool_links(&source, &tools_dir);
     for (cmd, outcome) in &results {
-        if *outcome == LinkOutcome::Failed {
-            log::warn!("[tools] 硬链接创建失败: {cmd}");
+        if let LinkOutcome::Failed(detail) = outcome {
+            log::warn!("[tools] 硬链接创建失败: {cmd}: {detail}");
         }
     }
     if results
         .iter()
-        .any(|(_, o)| *o == LinkOutcome::SkippedNoSource)
+        .any(|(_, o)| matches!(o, LinkOutcome::SkippedNoSource))
     {
         log::info!(
             "[tools] coreutils.exe 不存在，跳过工具链接（dev 模式需先 cargo build --bin coreutils）"
@@ -173,7 +232,7 @@ mod tests {
     }
 
     fn all(outcomes: &[(&'static str, LinkOutcome)], want: LinkOutcome) -> bool {
-        !outcomes.is_empty() && outcomes.iter().all(|(_, o)| *o == want)
+        !outcomes.is_empty() && outcomes.iter().all(|(_, o)| o == &want)
     }
 
     #[test]

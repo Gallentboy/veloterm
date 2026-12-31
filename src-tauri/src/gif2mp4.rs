@@ -41,17 +41,45 @@ pub struct Gif2Mp4Outcome {
     pub status: &'static str,
 }
 
-/// 当前任务的取消标志（C 侧进程级单飞 ⇒ 同时至多一个活动任务）
-static CANCEL_FLAG: OnceLock<AtomicBool> = OnceLock::new();
+/// 当前任务的取消标志（C 侧进程级单飞 ⇒ 同时至多一个活动任务）；
+/// Arc 便于跨闭包共享（阶段一 agg 渲染与阶段二 C 侧转码同一份标志）
+static CANCEL_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 /// 任务占用位（区分「无任务」与「任务未请求取消」，供 cancel 返回是否生效）
 static JOB_ACTIVE: OnceLock<AtomicBool> = OnceLock::new();
 
-fn cancel_flag() -> &'static AtomicBool {
-    CANCEL_FLAG.get_or_init(|| AtomicBool::new(false))
+fn cancel_flag() -> &'static Arc<AtomicBool> {
+    CANCEL_FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
 }
 
 fn job_active() -> &'static AtomicBool {
     JOB_ACTIVE.get_or_init(|| AtomicBool::new(false))
+}
+
+/// 任务占位/取消位切换的互斥锁：确保 acquire 清取消位、cancel 置取消位、
+/// Drop 释放占位三者串行，避免「占位后清取消位」或并发 acquire 丢失取消请求的竞态。
+static JOB_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 任务占用位 RAII 守卫：任何提前返回 / 线程 join 异常都会在 Drop 时复位，
+/// 避免 `job_active` 永久卡在 true 导致后续转码全部报「已有任务进行中」。
+struct JobActiveGuard;
+
+impl JobActiveGuard {
+    fn acquire() -> Result<Self, String> {
+        let _lock = JOB_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if job_active().load(Ordering::SeqCst) {
+            return Err("已有转码任务在进行中".to_string());
+        }
+        cancel_flag().store(false, Ordering::SeqCst);
+        job_active().store(true, Ordering::SeqCst);
+        Ok(Self)
+    }
+}
+
+impl Drop for JobActiveGuard {
+    fn drop(&mut self) {
+        let _lock = JOB_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        job_active().store(false, Ordering::SeqCst);
+    }
 }
 
 /// GIF → MP4 转码（阻塞至完成/取消；进度经 on_progress 通道推送）。
@@ -68,14 +96,11 @@ pub async fn gif2mp4_convert(
 ) -> Result<Gif2Mp4Outcome, String> {
     sys::install_log_bridge();
 
-    if job_active().swap(true, Ordering::SeqCst) {
-        return Err("已有转码任务在进行中".to_string());
-    }
-    cancel_flag().store(false, Ordering::SeqCst);
+    let _job_guard = JobActiveGuard::acquire()?;
 
     let params = ConvertParams { fps, crf, preset };
-    // &'static AtomicBool 直接进闭包（无需 Arc）
-    let cancel = cancel_flag();
+    // 共享取消标志：Arc 克隆进闭包（与 export_recording_mp4 共用同一份）
+    let cancel = Arc::clone(cancel_flag());
 
     let result = tauri::async_runtime::spawn_blocking(move || {
         sys::convert(&input_path, &output_path, &params, |p| {
@@ -93,7 +118,6 @@ pub async fn gif2mp4_convert(
     .await
     .map_err(|e| format!("转码工作线程异常: {e}"))?;
 
-    job_active().store(false, Ordering::SeqCst);
     match result {
         Ok(()) => Ok(Gif2Mp4Outcome { status: "done" }),
         Err(err) => match err.code {
@@ -106,6 +130,7 @@ pub async fn gif2mp4_convert(
 /// 请求取消当前转码任务；返回是否有活动任务收到取消请求。
 #[tauri::command]
 pub fn gif2mp4_cancel() -> bool {
+    let _lock = JOB_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if job_active().load(Ordering::SeqCst) {
         cancel_flag().store(true, Ordering::SeqCst);
         true
@@ -125,8 +150,50 @@ pub struct Mp4ExportProgress {
     pub percent: f64,
 }
 
+/// 为录制导出创建唯一的临时 GIF 文件（同目录、随机名、create_new 原子占位，
+/// 绝不与用户已有文件 / 输出文件重名）。
+fn create_unique_temp_gif(out_path: &std::path::Path) -> Result<PathBuf, String> {
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let base_name = out_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording.mp4");
+    for _ in 0..8 {
+        let mut nonce = [0u8; 8];
+        rand::fill(&mut nonce);
+        let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let candidate = parent.join(format!(
+            ".{base_name}.vtmp-{}-{nonce_hex}.gif",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("创建临时 GIF 文件失败: {e}")),
+        }
+    }
+    Err("无法创建唯一的临时 GIF 文件".to_string())
+}
+
+/// 临时文件 RAII 清理：任何退出路径（含 join 异常）都会删除临时 GIF
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// 导出录制的 MP4：rfd 选 .mp4 路径 → 复用 GIF 导出管线（agg）渲染到
-/// `<out>.tmp.gif` → libgif2mp4 转码 → 删除临时件。取消/失败均清理。
+/// 唯一临时 GIF → libgif2mp4 转码 → 删除临时件。取消/失败均清理。
 /// 返回落盘路径；用户取消对话框返回 None。
 #[tauri::command]
 pub async fn export_recording_mp4(
@@ -155,6 +222,11 @@ pub async fn export_recording_mp4(
     let gif_channel = on_progress.clone();
     let last_percent = Arc::new(AtomicU8::new(u8::MAX));
     let gif_progress = Box::new(move |done: u64, total: u64| {
+        // 取消已传入 agg 帧循环（渲染会尽快中止）；这里先拦截，已请求取消时
+        // 不再向前端推进度
+        if cancel_flag().load(Ordering::Relaxed) {
+            return;
+        }
         let percent = ((done * 100).checked_div(total).unwrap_or(100)).min(100) as f64;
         if last_percent.swap(percent as u8, Ordering::Relaxed) != percent as u8 {
             let _ = gif_channel.send(Mp4ExportProgress { phase: "gif", percent });
@@ -162,32 +234,47 @@ pub async fn export_recording_mp4(
     });
 
     // 单飞占用与取消标志：与 gif2mp4_convert 命令共用（同时至多一路转码）
-    if job_active().swap(true, Ordering::SeqCst) {
-        return Err("已有转码任务在进行中".to_string());
-    }
-    cancel_flag().store(false, Ordering::SeqCst);
-    let cancel = cancel_flag();
+    let _job_guard = JobActiveGuard::acquire()?;
+    let cancel = Arc::clone(cancel_flag());
 
-    // 临时 GIF 落在输出同目录（同盘 rename，避免跨卷拷贝）：
-    // out.mp4 → out.tmp.gif；无论成败最后都删
-    let tmp_gif = out_path.with_extension("tmp.gif");
+    // 唯一临时 GIF（同目录，避免跨卷拷贝；create_new 防覆盖用户文件）
+    let tmp_gif = create_unique_temp_gif(&out_path)?;
+    let _tmp_guard = TempFileGuard(tmp_gif.clone());
+    let tmp_gif_for_job = tmp_gif.clone();
+    let out_path_for_job = out_path.clone();
     let mp4_channel = on_progress.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        // 阶段一：cast → 临时 GIF（与 GIF 导出完全同源的 agg 管线）
-        crate::terminal_recording::render_gif(
-            &tmp_gif,
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".to_string());
+        }
+        // 阶段一：cast → 临时 GIF（与 GIF 导出完全同源的 agg 管线）；
+        // 取消标志传入 agg 帧循环，渲染中途可即时中止
+        if let Err(e) = crate::terminal_recording::render_gif(
+            &tmp_gif_for_job,
             &cast_content,
             theme,
             font_family,
             Some(gif_progress),
-        )?;
+            Some(Arc::clone(&cancel)),
+        ) {
+            // agg 取消返回 cancelled 错误；取消位已置时统一映射为「已取消」
+            // （临时件由 TempFileGuard 清理），其余错误原样透传
+            if cancel.load(Ordering::Relaxed) {
+                return Err("已取消".to_string());
+            }
+            return Err(e);
+        }
+        // 阶段一结束（或期间已请求取消）：进入阶段二前再检查一次
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".to_string());
+        }
         let _ = mp4_channel.send(Mp4ExportProgress { phase: "mp4", percent: 0.0 });
 
         // 阶段二：GIF → MP4；进度回调里响应取消标志
         let convert = sys::convert(
-            tmp_gif.to_string_lossy().as_ref(),
-            out_path.to_string_lossy().as_ref(),
+            tmp_gif_for_job.to_string_lossy().as_ref(),
+            out_path_for_job.to_string_lossy().as_ref(),
             &ConvertParams::default(),
             |p| {
                 let _ = mp4_channel.send(Mp4ExportProgress {
@@ -197,14 +284,22 @@ pub async fn export_recording_mp4(
                 !cancel.load(Ordering::Relaxed)
             },
         );
-        // 转码完成（或失败/取消）：清理临时 GIF
-        let _ = std::fs::remove_file(&tmp_gif);
-        convert.map_err(|e| format!("MP4 转码失败: {e}"))
+        match convert {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if e.code == Code::Cancelled {
+                    Err("已取消".to_string())
+                } else {
+                    Err(format!("MP4 转码失败: {e}"))
+                }
+            }
+        }
     })
-    .await
-    .map_err(|e| format!("导出任务失败: {e}"))?;
+    .await;
 
-    job_active().store(false, Ordering::SeqCst);
+    // 无论成功/失败/join 异常，先回收临时 GIF 再返回
+    drop(_tmp_guard);
+    let result = result.map_err(|e| format!("导出任务失败: {e}"))?;
     match result {
         Ok(()) => Ok(Some(result_path)),
         Err(e) => Err(e),

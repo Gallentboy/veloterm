@@ -168,12 +168,12 @@ const CodecJwtPanel = memo(function CodecJwtPanel() {
 
   const kindOptions = useMemo(
     () => [
-      { value: 'base64', label: 'Base64 (UTF-8)' },
-      { value: 'url', label: 'URL Encode / Decode' },
-      { value: 'unicode', label: 'Unicode (\\uXXXX)' },
-      { value: 'jwt', label: 'JWT Decoder' },
+      { value: 'base64', label: t('devTools.codecBase64', 'Base64 (UTF-8)') },
+      { value: 'url', label: t('devTools.codecUrl', 'URL 编解码') },
+      { value: 'unicode', label: t('devTools.codecUnicode', 'Unicode (\\uXXXX)') },
+      { value: 'jwt', label: t('devTools.codecJwt', 'JWT 解析') },
     ],
-    [],
+    [t],
   );
 
   const jwtResult = useMemo(() => {
@@ -255,7 +255,7 @@ const CodecJwtPanel = memo(function CodecJwtPanel() {
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2">
               <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
                 <div className="flex items-center justify-between border-b border-border/60 bg-surface/70 px-3 py-1.5 text-ui-xs font-medium text-foreground-subtle">
-                  <span>Header</span>
+                  <span>{t('devTools.jwtHeader', '头部 (Header)')}</span>
                   <CopyButton text={jwtResult.data.header} />
                 </div>
                 <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-ui-xs text-foreground">
@@ -265,11 +265,11 @@ const CodecJwtPanel = memo(function CodecJwtPanel() {
               <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
                 <div className="flex items-center justify-between border-b border-border/60 bg-surface/70 px-3 py-1.5 text-ui-xs font-medium text-foreground-subtle">
                   <span>
-                    Payload
+                    {t('devTools.jwtPayload', '载荷 (Payload)')}
                     {jwtResult.data.exp !== undefined ? (
                       <span
                         className={cn(
-                          'ml-2 rounded px-1.5 py-0.5 text-[10px]',
+                          'ml-2 rounded px-1.5 py-0.5 text-ui-xs',
                           jwtResult.data.exp * 1000 > Date.now()
                             ? 'bg-terminal-green/15 text-terminal-green'
                             : 'bg-terminal-red/15 text-terminal-red',
@@ -392,7 +392,7 @@ const TimeCronPanel = memo(function TimeCronPanel() {
           <div className="rounded-md bg-background/60 px-2.5 py-2 font-mono text-ui-xs text-foreground">
             {parsedTsDate ? (
               <>
-                <div>Local: {parsedTsDate.toLocaleString()}</div>
+                <div>{t('devTools.localTimeLabel', '本地时间')}: {parsedTsDate.toLocaleString()}</div>
                 <div className="text-foreground-subtle">ISO: {parsedTsDate.toISOString()}</div>
               </>
             ) : (
@@ -412,8 +412,8 @@ const TimeCronPanel = memo(function TimeCronPanel() {
           <div className="rounded-md bg-background/60 px-2.5 py-2 font-mono text-ui-xs text-foreground">
             {parsedDateTs !== null ? (
               <>
-                <div>Seconds: {Math.floor(parsedDateTs / 1000)}</div>
-                <div className="text-foreground-subtle">Millis: {parsedDateTs}</div>
+                <div>{t('devTools.secondsLabel', '秒')}: {Math.floor(parsedDateTs / 1000)}</div>
+                <div className="text-foreground-subtle">{t('devTools.millisLabel', '毫秒')}: {parsedDateTs}</div>
               </>
             ) : (
               <span className="text-terminal-red">{t('devTools.invalidDate')}</span>
@@ -450,7 +450,7 @@ const TimeCronPanel = memo(function TimeCronPanel() {
           </div>
         ) : (
           <div className="flex flex-1 flex-col gap-1 overflow-y-auto rounded-lg border border-border/50 bg-background/60 p-2.5">
-            <span className="mb-1 text-[11px] font-medium text-foreground-subtle">
+            <span className="mb-1 text-ui-2xs font-medium text-foreground-subtle">
               {t('devTools.cronNext10')}
             </span>
             {cronNextTimes.map((ts, idx) => (

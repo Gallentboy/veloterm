@@ -19,7 +19,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/Checkbox';
@@ -555,6 +556,12 @@ export function SftpSessionView({
   const [deleteFlow, setDeleteFlow] = useState<DeleteFlowState | null>(null);
   const [fastDontAsk, setFastDontAsk] = useState(false);
   const deleteCancelRef = useRef<(() => void) | null>(null);
+  /** 删除流程（统计/极速询问阶段）取消序号：关闭弹窗后让在途 scan/preview 静默作废 */
+  const deleteFlowSeqRef = useRef(0);
+  const cancelDeleteFlowSetup = useCallback(() => {
+    deleteFlowSeqRef.current += 1;
+    setDeleteFlow(null);
+  }, []);
   // 「本会话不再询问」（会话内存态：跨会话环境可能变化，保守不落库）
   const fastDeleteSkipRef = useRef<Set<string>>(new Set());
   // 目录大小（远端 du 经独立 exec 通道）：算过的目录填到大小说明列；同目录防重入
@@ -741,6 +748,33 @@ export function SftpSessionView({
   useDismissOnOutsidePointer(Boolean(paneMenu), paneMenuRef, closePaneMenu);
   useDismissOnOutsidePointer(Boolean(fileMenu), fileMenuRef, () => setFileMenu(null));
 
+  // 菜单挂载后按实际尺寸做视口夹取（菜单经 portal 挂 body，fixed 坐标）
+  useLayoutEffect(() => {
+    if (!paneMenu) return;
+    const el = paneMenuRef.current;
+    if (!el) return;
+    const margin = 8;
+    const rect = el.getBoundingClientRect();
+    const x = Math.max(margin, Math.min(paneMenu.x, window.innerWidth - rect.width - margin));
+    const y = Math.max(margin, Math.min(paneMenu.y, window.innerHeight - rect.height - margin));
+    if (x !== paneMenu.x || y !== paneMenu.y) {
+      setPaneMenu({ ...paneMenu, x, y });
+    }
+  }, [paneMenu]);
+
+  useLayoutEffect(() => {
+    if (!fileMenu) return;
+    const el = fileMenuRef.current;
+    if (!el) return;
+    const margin = 8;
+    const rect = el.getBoundingClientRect();
+    const x = Math.max(margin, Math.min(fileMenu.x, window.innerWidth - rect.width - margin));
+    const y = Math.max(margin, Math.min(fileMenu.y, window.innerHeight - rect.height - margin));
+    if (x !== fileMenu.x || y !== fileMenu.y) {
+      setFileMenu({ ...fileMenu, x, y });
+    }
+  }, [fileMenu]);
+
   /**
    * 尝试编辑：对白名单文件直接进编辑器；非白名单（未知后缀等）也先走一次
    * sftp_read_file —— 后端 stat 大小上限 + 512B 探针嗅探做真实判定，
@@ -758,7 +792,7 @@ export function SftpSessionView({
       try {
         const result = await loadRemoteContent(hostId, item.path);
         if (!result) {
-          throw new Error('远程内容不可用');
+          throw new Error(t('files.previewUnavailable', '远程内容不可用'));
         }
         setFileMenu(null);
         onOpenEditor({ hostId, remotePath: item.path });
@@ -772,7 +806,7 @@ export function SftpSessionView({
         setIsTryingEdit(false);
       }
     },
-    [hostId, isTryingEdit, onOpenEditor],
+    [hostId, isTryingEdit, onOpenEditor, t],
   );
 
   /** 文件预览：打开 Monaco 弹窗（默认只读，弹窗内可切换编辑并保存回远端） */
@@ -798,22 +832,36 @@ export function SftpSessionView({
   const onPathChangeRef = useRef(onPathChange);
   onPathChangeRef.current = onPathChange;
 
+  // 目录加载请求序号：快速连续导航/刷新时只采纳最后一次请求的响应
+  const dirLoadSeqRef = useRef(0);
+  useEffect(
+    () => () => {
+      dirLoadSeqRef.current += 1;
+    },
+    [],
+  );
+
   // 刷新当前路径目录
   const loadDirectory = useCallback(
     async (path: string) => {
       if (!sessionId) return;
+      const seq = ++dirLoadSeqRef.current;
       setIsLoading(true);
       setError(null);
       try {
         const files = await listRemoteDirectory(sessionId, path);
+        if (seq !== dirLoadSeqRef.current) return;
         setItems(files);
         setCurrentPath(path);
         setPathInput(path);
         onPathChangeRef.current?.(path);
       } catch (err) {
+        if (seq !== dirLoadSeqRef.current) return;
         setError(String(err));
       } finally {
-        setIsLoading(false);
+        if (seq === dirLoadSeqRef.current) {
+          setIsLoading(false);
+        }
       }
     },
     [sessionId],
@@ -822,19 +870,24 @@ export function SftpSessionView({
   // 重新连接：显式关闭后端可能残留的失效连接，并重新拉取当前目录
   const handleReconnect = useCallback(async () => {
     if (!sessionId) return;
+    const seq = ++dirLoadSeqRef.current;
     setIsLoading(true);
     setError(null);
     try {
       await closeSftp(sessionId).catch(() => {});
       const files = await listRemoteDirectory(sessionId, currentPath);
+      if (seq !== dirLoadSeqRef.current) return;
       setItems(files);
       setCurrentPath(currentPath);
       setPathInput(currentPath);
       onPathChangeRef.current?.(currentPath);
     } catch (err) {
+      if (seq !== dirLoadSeqRef.current) return;
       setError(String(err));
     } finally {
-      setIsLoading(false);
+      if (seq === dirLoadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [currentPath, sessionId]);
 
@@ -916,7 +969,7 @@ export function SftpSessionView({
         fileName: item.name,
       });
     } catch (err) {
-      setError(`下载失败: ${err}`);
+      setError(t('files.downloadFailed', '下载失败: {{error}}', { error: String(err) }));
     }
   };
 
@@ -960,7 +1013,7 @@ export function SftpSessionView({
       if (msg.startsWith('CANCELLED:')) {
         setError(t('files.deleteCancelled', { done: msg.split(':')[1] ?? '0' }));
       } else {
-        setError(`删除失败: ${msg}`);
+        setError(t('files.deleteFailed', { error: msg }));
       }
       // 部分删除/取消后刷新列表，如实反映远端现状
       await loadDirectory(currentPath);
@@ -996,7 +1049,7 @@ export function SftpSessionView({
         setItemToDelete(null);
         await loadDirectory(currentPath);
       } catch (err) {
-        setError(`删除失败: ${err}`);
+        setError(t('files.deleteFailed', { error: String(err) }));
       } finally {
         setIsDeleting(false);
       }
@@ -1005,12 +1058,15 @@ export function SftpSessionView({
     const item = itemToDelete;
     setItemToDelete(null);
     setFastDontAsk(false);
+    const flowSeq = ++deleteFlowSeqRef.current;
     setDeleteFlow({
       phase: 'counting', item, count: null, truncated: false,
       preview: null, progress: null, fallbackNote: null,
     });
     try {
       const scan = await scanRemoteTree(sessionId, item.path);
+      // 统计期间弹窗已被取消（Escape/遮罩/取消按钮）：不再继续删除流程
+      if (flowSeq !== deleteFlowSeqRef.current) return;
       const total = scan.truncated ? null : scan.nodeCount;
       const big = scan.truncated || scan.nodeCount > FAST_ASK_THRESHOLD_CLIENT;
       if (!big || fastDeleteSkipRef.current.has(sessionId)) {
@@ -1020,15 +1076,18 @@ export function SftpSessionView({
       // 取极速命令预览（无 POSIX shell/无句柄时预览报错——静默转纯 SFTP）
       try {
         const preview = await previewFastRemove(sessionId, item.path, total);
+        if (flowSeq !== deleteFlowSeqRef.current) return;
         setDeleteFlow(
           (f) => f && { ...f, phase: 'ask-fast', count: scan.nodeCount, truncated: scan.truncated, preview },
         );
       } catch {
+        if (flowSeq !== deleteFlowSeqRef.current) return;
         await runSftpTreeDelete(item, total);
       }
     } catch (err) {
+      if (flowSeq !== deleteFlowSeqRef.current) return;
       setDeleteFlow(null);
-      setError(`删除失败: ${err}`);
+      setError(t('files.deleteFailed', { error: String(err) }));
     }
   };
 
@@ -1061,7 +1120,7 @@ export function SftpSessionView({
       if (!paths || paths.length === 0) return;
       await handleUploadFiles(paths);
     } catch (err) {
-      setError(`上传失败: ${err}`);
+      setError(t('files.uploadFailed', '上传失败: {{error}}', { error: String(err) }));
     }
   };
 
@@ -1092,7 +1151,7 @@ export function SftpSessionView({
         setError(t('files.selection.skippedDirs', { count: dirCount }));
       }
     } catch (err) {
-      setError(`下载失败: ${err}`);
+      setError(t('files.downloadFailed', '下载失败: {{error}}', { error: String(err) }));
     }
   };
 
@@ -1189,6 +1248,45 @@ export function SftpSessionView({
     handleTriggerBatchDelete,
   ]);
 
+  // 弹窗统一 Escape 关闭（与遮罩点击同置；删除执行中只走显式取消，避免误触）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (fileMenu || paneMenu) return; // 右键菜单由 useDismissOnOutsidePointer 自行关闭
+      if (editAttempt) {
+        setEditAttempt(null);
+        return;
+      }
+      if (batchDeleteItems) {
+        if (!isBatchDeleting) setBatchDeleteItems(null);
+        return;
+      }
+      if (itemToDelete) {
+        if (!isDeleting) setItemToDelete(null);
+        return;
+      }
+      if (deleteFlow) {
+        if (deleteFlow.phase === 'counting' || deleteFlow.phase === 'ask-fast') {
+          cancelDeleteFlowSetup();
+        } else if (deleteFlow.phase === 'deleting') {
+          deleteCancelRef.current?.();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    fileMenu,
+    paneMenu,
+    editAttempt,
+    batchDeleteItems,
+    isBatchDeleting,
+    itemToDelete,
+    isDeleting,
+    deleteFlow,
+    cancelDeleteFlowSetup,
+  ]);
+
   // 行点击：多选状态机（Ctrl/⌘ 切换、Shift 范围、单击单选）；双击打开不受影响
   const handleRowSelect = useCallback(
     (
@@ -1265,11 +1363,7 @@ export function SftpSessionView({
     (event: ReactMouseEvent, item: RemoteFileItem) => {
       event.preventDefault();
       event.stopPropagation();
-      setFileMenu({
-        x: Math.min(event.clientX, window.innerWidth - 180),
-        y: Math.min(event.clientY, window.innerHeight - 150),
-        item,
-      });
+      setFileMenu({ x: event.clientX, y: event.clientY, item });
     },
     [],
   );
@@ -1361,11 +1455,8 @@ export function SftpSessionView({
           return;
         }
         paneMenuAnchorRef.current = event.currentTarget;
-        // 视口边缘锥制，避免菜单溢出屏幕
-        setPaneMenu({
-          x: Math.min(event.clientX, window.innerWidth - 180),
-          y: Math.min(event.clientY, window.innerHeight - 120),
-        });
+        // 先按鼠标位置打开，挂载后由 useLayoutEffect 按菜单实际尺寸夹取视口
+        setPaneMenu({ x: event.clientX, y: event.clientY });
       }}
       style={fontScaleStyle}
       className={cn(
@@ -1567,12 +1658,12 @@ export function SftpSessionView({
         className="min-h-0 flex-1 overflow-y-auto"
       >
         {isLoading && items.length === 0 ? (
-          <div className="flex h-48 items-center justify-center text-foreground-subtle text-xs gap-2">
+          <div className="flex h-48 items-center justify-center text-foreground-subtle text-ui-sm gap-2">
             <Spinner className="size-4 text-primary" />
             <span>{t('files.connecting')}</span>
           </div>
         ) : items.length === 0 ? (
-          <div className="flex h-48 items-center justify-center text-foreground-subtle text-xs">
+          <div className="flex h-48 items-center justify-center text-foreground-subtle text-ui-sm">
             <span>{t('files.emptyDir')}</span>
           </div>
         ) : (
@@ -1706,9 +1797,15 @@ export function SftpSessionView({
         <div
           role="dialog"
           aria-modal="true"
+          onClick={() => {
+            if (!isBatchDeleting) setBatchDeleteItems(null);
+          }}
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-4 animate-in fade-in duration-150"
         >
-          <div className="flex w-[420px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150">
+          <div
+            onClick={(event) => event.stopPropagation()}
+            className="flex w-[420px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150"
+          >
             <h4 className="text-ui-base font-semibold text-foreground select-none">
               {t('files.selection.confirmDeleteTitle')}
             </h4>
@@ -1739,7 +1836,9 @@ export function SftpSessionView({
                 ))}
                 {batchDeleteItems.length > 5 ? (
                   <div className="text-foreground-subtlest pt-0.5">
-                    ... 等共 {batchDeleteItems.length} 项
+                    {t('files.selection.moreItems', '... 等共 {{count}} 项', {
+                      count: batchDeleteItems.length,
+                    })}
                   </div>
                 ) : null}
               </div>
@@ -1806,9 +1905,15 @@ export function SftpSessionView({
         <div
           role="dialog"
           aria-modal="true"
+          onClick={() => {
+            if (!isDeleting) setItemToDelete(null);
+          }}
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-4 animate-in fade-in duration-150"
         >
-          <div className="flex w-[380px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150">
+          <div
+            onClick={(event) => event.stopPropagation()}
+            className="flex w-[380px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150"
+          >
             <h4 className="text-ui-base font-semibold text-foreground select-none">
               {t('files.confirmDeleteTitle', { defaultValue: '删除确认' })}
             </h4>
@@ -1859,9 +1964,17 @@ export function SftpSessionView({
         <div
           role="dialog"
           aria-modal="true"
+          onClick={() => {
+            if (deleteFlow.phase === 'counting' || deleteFlow.phase === 'ask-fast') {
+              cancelDeleteFlowSetup();
+            }
+          }}
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-4 animate-in fade-in duration-150"
         >
-          <div className="flex w-[440px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150">
+          <div
+            onClick={(event) => event.stopPropagation()}
+            className="flex w-[440px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150"
+          >
             {/* ── 统计中 ── */}
             {deleteFlow.phase === 'counting' && (
               <>
@@ -1877,7 +1990,7 @@ export function SftpSessionView({
                     type="button"
                     variant="outline"
                     size="lg"
-                    onClick={() => setDeleteFlow(null)}
+                    onClick={() => cancelDeleteFlowSetup()}
                     className="h-8 px-3 text-ui-base"
                   >
                     {t('common.cancel', { defaultValue: '取消' })}
@@ -2026,44 +2139,47 @@ export function SftpSessionView({
       </div>
 
       {/* 文件面板右键菜单（ZCode 风格）：重置缩放 */}
-      {paneMenu ? (
-        <div
-          ref={paneMenuRef}
-          role="menu"
-          style={{ left: paneMenu.x, top: paneMenu.y }}
-          onPointerDown={(event) => event.stopPropagation()}
-          className="fixed z-50 min-w-36 overflow-hidden rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
-        >
-          <button
-            type="button"
-            role="menuitem"
-            disabled={fontScale === 1}
-            onClick={() => {
-              closePaneMenu();
-              applyFontScale(1);
-            }}
-            className={cn(
-              'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors',
-              fontScale === 1 ? 'cursor-not-allowed opacity-40' : 'hover:bg-menu-hover',
-            )}
-          >
-            <RotateCw className="size-3.5" />
-            <span>{t('files.pane.resetZoom')}</span>
-            <span className="ml-auto font-mono text-ui-xs text-foreground-subtlest">
-              {Math.round(fontScale * 100)}%
-            </span>
-          </button>
-        </div>
-      ) : null}
+      {paneMenu
+        ? createPortal(
+            <div
+              ref={paneMenuRef}
+              role="menu"
+              style={{ left: paneMenu.x, top: paneMenu.y }}
+              onPointerDown={(event) => event.stopPropagation()}
+              className="fixed z-[120] max-h-[calc(100vh-16px)] min-w-36 overflow-y-auto rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                disabled={fontScale === 1}
+                onClick={() => {
+                  closePaneMenu();
+                  applyFontScale(1);
+                }}
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors',
+                  fontScale === 1 ? 'cursor-not-allowed opacity-40' : 'hover:bg-menu-hover',
+                )}
+              >
+                <RotateCw className="size-3.5" />
+                <span>{t('files.pane.resetZoom')}</span>
+                <span className="ml-auto font-mono text-ui-xs text-foreground-subtlest">
+                  {Math.round(fontScale * 100)}%
+                </span>
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
 
       {/* 文件/目录行右键菜单：文件（预览/编辑[尝试]/下载/属性/删除）、目录（进入/开终端/算大小/属性/删除） */}
-      {fileMenu ? (
+      {fileMenu ? createPortal(
         <div
           ref={fileMenuRef}
           role="menu"
           style={{ left: fileMenu.x, top: fileMenu.y }}
           onPointerDown={(event) => event.stopPropagation()}
-          className="fixed z-50 min-w-36 overflow-hidden rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
+          className="fixed z-[120] max-h-[calc(100vh-16px)] min-w-36 overflow-y-auto rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
         >
           {fileMenu.item.is_dir ? (
             <>
@@ -2295,8 +2411,10 @@ export function SftpSessionView({
                 : t('files.delete')}
             </span>
           </button>
-        </div>
-      ) : null}
+        </div>,
+        document.body,
+      )
+      : null}
 
       {/* 文件预览弹窗：Monaco 承载，默认只读，可切换编辑并保存（脏态关闭需确认） */}
       {preview ? (
@@ -2343,9 +2461,13 @@ export function SftpSessionView({
         <div
           role="dialog"
           aria-modal="true"
+          onClick={() => setEditAttempt(null)}
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-4 animate-in fade-in duration-150"
         >
-          <div className="flex w-[420px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150">
+          <div
+            onClick={(event) => event.stopPropagation()}
+            className="flex w-[420px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150"
+          >
             <div className="flex items-start gap-2.5">
               <AlertCircle className="mt-0.5 size-4 shrink-0 text-warning" />
               <h4 className="text-ui-base font-semibold text-foreground select-none">

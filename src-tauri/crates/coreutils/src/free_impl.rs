@@ -138,7 +138,13 @@ fn parse_args(args: &[OsString]) -> Result<FreeOptions, i32> {
     let mut unit_set = false;
     let mut no_more_flags = false;
 
-    for arg in args.iter().map(|s| s.to_string_lossy().into_owned()) {
+    for arg_os in args {
+        // 选项均为 ASCII：非 UTF-8 参数直接按操作数报错（不经 lossy 转换后误匹配）
+        let Some(arg) = arg_os.to_str() else {
+            eprintln!("free: unexpected operand '{}'", arg_os.to_string_lossy());
+            eprint!("{HELP_TEXT}");
+            return Err(1);
+        };
         if no_more_flags || !arg.starts_with('-') || arg == "-" {
             // GNU free 不接受任何操作数（optind != argc → usage 错误）
             eprintln!("free: unexpected operand '{arg}'");
@@ -158,11 +164,12 @@ fn parse_args(args: &[OsString]) -> Result<FreeOptions, i32> {
                 "human" => set_unit(&mut opts, &mut unit_set, Unit::Human)?,
                 "total" => opts.total = true,
                 "help" => {
-                    print!("{HELP_TEXT}");
+                    // stdout 写失败（管道关闭）不 panic，静默退出 0
+                    let _ = crate::stdout_write(HELP_TEXT);
                     return Err(0);
                 }
                 "version" => {
-                    println!("free (veloterm) {VERSION}");
+                    let _ = crate::stdout_line(&format!("free (veloterm) {VERSION}"));
                     return Err(0);
                 }
                 _ => {
@@ -183,7 +190,7 @@ fn parse_args(args: &[OsString]) -> Result<FreeOptions, i32> {
                 'h' => set_unit(&mut opts, &mut unit_set, Unit::Human)?,
                 't' => opts.total = true,
                 'V' => {
-                    println!("free (veloterm) {VERSION}");
+                    let _ = crate::stdout_line(&format!("free (veloterm) {VERSION}"));
                     return Err(0);
                 }
                 _ => {
@@ -334,7 +341,8 @@ pub fn run(args: &[OsString]) -> i32 {
         Err(code) => return code,
     };
     let sample = collect_sample();
-    print!("{}", format_report(&sample, opts.unit, opts.total));
+    // 统一走 stdout helper：下游管道关闭时静默退出 0，不 panic
+    let _ = crate::stdout_write(&format_report(&sample, opts.unit, opts.total));
     0
 }
 

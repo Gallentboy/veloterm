@@ -205,12 +205,21 @@ export const MarkdownPreview = memo(function MarkdownPreview({
       },
       input: (props: React.InputHTMLAttributes<HTMLInputElement>) => {
         if (props.type === 'checkbox') {
+          // 只读预览：不暴露原生复选框控件，用语义化自定义只读图标呈现 GFM 任务列表状态
           return (
-            <input
-              {...props}
-              disabled
-              className="mr-1.5 size-3.5 align-middle accent-primary"
-            />
+            <span
+              role="checkbox"
+              aria-checked={Boolean(props.checked)}
+              aria-disabled="true"
+              className={cn(
+                'mr-1.5 inline-flex size-3.5 items-center justify-center rounded-[3px] border align-middle transition-colors',
+                props.checked
+                  ? 'border-border-hover bg-selected text-foreground'
+                  : 'border-foreground-subtlest/50 bg-transparent',
+              )}
+            >
+              {props.checked ? <Check className="size-2.5 stroke-[3]" /> : null}
+            </span>
           );
         }
         return <input {...props} />;

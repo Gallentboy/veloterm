@@ -3,6 +3,7 @@ import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState 
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
+import { writeClipboardText } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 
 export interface CellTooltipAnchor {
@@ -65,7 +66,7 @@ export const CellTooltipPortal = memo(function CellTooltipPortal({
     e.stopPropagation();
     if (!anchor?.text) return;
     try {
-      await navigator.clipboard.writeText(anchor.text);
+      await writeClipboardText(anchor.text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch (err) {
@@ -123,12 +124,12 @@ export const CellTooltipPortal = memo(function CellTooltipPortal({
       role="tooltip"
       style={style ?? { position: 'fixed', visibility: 'hidden' }}
       className={cn(
-        'pointer-events-auto z-[90] flex max-h-56 max-w-md min-w-[120px] flex-col rounded-xl border border-border/90 bg-popover/95 p-2 shadow-2xl backdrop-blur-md animate-in fade-in select-text font-mono text-ui-xs',
+        'pointer-events-auto z-[80] flex max-h-56 max-w-md min-w-[120px] flex-col rounded-xl border border-border/90 bg-popover/95 p-2 shadow-2xl backdrop-blur-md animate-in fade-in select-text font-mono text-ui-xs',
         className,
       )}
     >
-      <div className="flex items-center justify-between border-b border-border/50 pb-1 mb-1 text-[11px] text-foreground-subtle select-none">
-        <span className="font-sans font-medium">完整内容</span>
+      <div className="flex items-center justify-between border-b border-border/50 pb-1 mb-1 text-ui-2xs text-foreground-subtle select-none">
+        <span className="font-sans font-medium">{t('files.fullContent', '完整内容')}</span>
         <ControlHintTooltip
           title={copied ? t('files.copied', '已复制') : t('files.copyCode', '复制')}
           side="top"
@@ -141,12 +142,12 @@ export const CellTooltipPortal = memo(function CellTooltipPortal({
             {copied ? (
               <>
                 <Check className="size-3 text-terminal-green" />
-                <span className="text-terminal-green text-[10px]">{t('files.copied', '已复制')}</span>
+                <span className="text-terminal-green text-ui-xs">{t('files.copied', '已复制')}</span>
               </>
             ) : (
               <>
                 <Copy className="size-3" />
-                <span className="text-[10px]">{t('files.copyCode', '复制')}</span>
+                <span className="text-ui-xs">{t('files.copyCode', '复制')}</span>
               </>
             )}
           </button>

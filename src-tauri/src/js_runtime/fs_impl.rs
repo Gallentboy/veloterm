@@ -89,25 +89,54 @@ pub fn resolve_sandboxed_path(raw_path: &str) -> Result<PathBuf, String> {
         ));
     }
 
-    // 防符号链接逃逸检查：向回溯找已存在的最长祖先并验证真实 canonicalize 路径
-    let mut ancestor = normalized.clone();
-    while !ancestor.exists() {
-        if let Some(parent) = ancestor.parent() {
-            ancestor = parent.to_path_buf();
-        } else {
-            break;
-        }
-    }
-    if ancestor.exists()
-        && let Ok(canon_ancestor) = ancestor.canonicalize()
-        && !canon_ancestor.starts_with(&ws_canonical)
-        && !canon_ancestor.starts_with(&temp_canonical)
-    {
+    // 判断目标属于哪个沙盒根，并提取沙盒内的相对路径部分（逻辑路径或 canonical 路径均可）。
+    // 后续只检查沙盒根以下的组件——根前缀自身可能位于系统符号链接下（如 macOS /var），
+    // 不能因为系统路径本身含链接而误拒合法沙盒路径。
+    let (base_root, relative) = if let Ok(rel) = normalized.strip_prefix(&ws_canonical) {
+        (ws_canonical.clone(), rel.to_path_buf())
+    } else if let Ok(rel) = normalized.strip_prefix(&temp_canonical) {
+        (temp_canonical.clone(), rel.to_path_buf())
+    } else if let Ok(rel) = normalized.strip_prefix(&ws) {
+        (ws_canonical.clone(), rel.to_path_buf())
+    } else if let Ok(rel) = normalized.strip_prefix(&temp) {
+        (temp_canonical.clone(), rel.to_path_buf())
+    } else {
         return Err(format!(
-            "符号链接逃逸: 路径「{}」实际指向沙盒外「{}」",
-            raw_path,
-            canon_ancestor.display()
+            "沙盒越界: 路径「{}」超出允许的工作空间目录与临时目录",
+            raw_path
         ));
+    };
+
+    // 防符号链接逃逸：沿沙盒内逐级组件用 symlink_metadata（不跟随链接）检查——
+    // 悬空符号链接在 exists() 下为 false，会被误判“不存在”而放行后续写入，
+    // 写穿到链接目标（沙盒外）；symlink_metadata 能把悬空链接也识别出来并拒绝。
+    let mut cursor = base_root.clone();
+    for comp in relative.components() {
+        if let Component::Normal(seg) = comp {
+            cursor.push(seg);
+            match fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(format!(
+                            "符号链接逃逸: 路径「{}」包含符号链接组件「{}」",
+                            raw_path,
+                            cursor.display()
+                        ));
+                    }
+                    if let Ok(canon) = cursor.canonicalize()
+                        && !canon.starts_with(&base_root)
+                    {
+                        return Err(format!(
+                            "符号链接逃逸: 路径「{}」实际指向沙盒外「{}」",
+                            raw_path,
+                            canon.display()
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {}
+            }
+        }
     }
 
     Ok(normalized)

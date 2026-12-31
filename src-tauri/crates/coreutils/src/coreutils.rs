@@ -297,14 +297,11 @@ pub fn run_command(name: &str, args: &[OsString]) -> Option<i32> {
     if !is_known_command(name) {
         return None;
     }
-    let args_lossy: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
     match name {
         "ps" => return Some(crate::ps::run(args)),
         "top" => return Some(crate::top::run(args)),
-        "which" => return Some(crate::unix_extras::cmd_which(&args_lossy)),
+        // which 自行按 OsString/PathBuf 查 PATH（不再为所有命令预生成 lossy 参数）
+        "which" => return Some(crate::unix_extras::cmd_which(args)),
         // OWN_ARGV 家族（rg/fd/awk/bat/onefetch/parallel）：解析器直接读自身进程 argv，无注入接口，
         // 仅在硬链接短名模式下由 coreutils_main 直调各自入口；走到这里说明是
         // `coreutils <cmd> ...` 子命令模式，首参会误判，给出提示。
@@ -336,7 +333,8 @@ pub fn coreutils_main() -> i32 {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let invoked_as = util_name_from_argv0(&argv0);
-    let rest: Vec<OsString> = argv.iter().skip(1).cloned().collect();
+    // 借用切片而非克隆所有参数（旧版每调用一次就整份 clone 一遍）
+    let rest: &[OsString] = if argv.len() > 1 { &argv[1..] } else { &[] };
 
     if is_known_command(&invoked_as) {
         // OWN_ARGV 家族（rg/fd/awk/bat/onefetch/parallel/vim）：解析器直接读真实进程 argv
@@ -355,11 +353,11 @@ pub fn coreutils_main() -> i32 {
             "vim" => return crate::vim_impl::vim_cmd_main(),
             _ => {}
         }
-        return run_command(&invoked_as, &rest).unwrap_or(1);
+        return run_command(&invoked_as, rest).unwrap_or(1);
     }
 
     // 子命令模式：coreutils <cmd> [args...]
-    let Some(cmd) = rest.first().map(|s| s.to_string_lossy().into_owned()) else {
+    let Some(cmd_os) = rest.first() else {
         let all = all_commands();
         eprintln!(
             "coreutils (uutils) + veloterm extras: {} commands",
@@ -369,14 +367,44 @@ pub fn coreutils_main() -> i32 {
         eprintln!("commands: {}", all.join(" "));
         return 1;
     };
-    let cmd_args: Vec<OsString> = rest.iter().skip(1).cloned().collect();
-    match run_command(&cmd, &cmd_args) {
-        Some(code) => code,
-        None => {
-            eprintln!("coreutils: unknown command '{cmd}'");
-            eprintln!("commands: {}", all_commands().join(" "));
-            1
+    let Some(cmd) = cmd_os.to_str() else {
+        eprintln!(
+            "coreutils: invalid command name '{}'",
+            cmd_os.to_string_lossy()
+        );
+        return 1;
+    };
+    match cmd {
+        // coreutils 自身的帮助/版本（旧版报 unknown command 退出 1）
+        "--version" | "-V" => {
+            let _ = crate::stdout_line(&format!(
+                "coreutils (veloterm) {}",
+                env!("CARGO_PKG_VERSION")
+            ));
+            0
         }
+        "--help" | "-h" => {
+            let all = all_commands();
+            let mut text = String::new();
+            text.push_str("Usage: coreutils <command> [args...]\n\n");
+            text.push_str(&format!(
+                "coreutils (uutils) + veloterm extras: {} commands\n",
+                all.len()
+            ));
+            text.push_str("commands: ");
+            text.push_str(&all.join(" "));
+            text.push('\n');
+            let _ = crate::stdout_write(&text);
+            0
+        }
+        _ => match run_command(cmd, &rest[1..]) {
+            Some(code) => code,
+            None => {
+                eprintln!("coreutils: unknown command '{cmd}'");
+                eprintln!("commands: {}", all_commands().join(" "));
+                1
+            }
+        },
     }
 }
 

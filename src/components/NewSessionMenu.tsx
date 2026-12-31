@@ -130,7 +130,7 @@ export function NewSessionMenu({
               role="menu"
               aria-label={title}
               style={{ position: 'fixed', top: position.top, left: position.left }}
-              className="scrollbar-slim z-[60] max-h-80 w-max min-w-48 max-w-80 overflow-y-auto rounded-lg border border-border bg-menu p-1 shadow-lg"
+              className="scrollbar-slim z-[80] max-h-80 w-max min-w-48 max-w-80 overflow-y-auto rounded-lg border border-border bg-menu p-1 shadow-lg"
             >
               {hasLocal ? (
                 <MenuRow

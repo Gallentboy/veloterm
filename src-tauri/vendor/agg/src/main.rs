@@ -268,6 +268,7 @@ fn main() -> Result<()> {
         theme: cli.theme.map(|theme| theme.0),
         show_progress_bar: !cli.quiet,
         progress: None,
+        cancel: None,
     };
 
     let input = BufReader::new(reader(&cli.input_filename_or_url)?);

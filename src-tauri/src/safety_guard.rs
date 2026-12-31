@@ -409,18 +409,78 @@ fn is_env_assignment(s: &str) -> bool {
     eq > 0 && s[..eq].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// 从 shell 参数列表提取 `-c` 内嵌脚本（兼容 `bash -lc` / `sh -ec` 等组合短选项与 `--command`）
+fn shell_script_arg(args: &[String]) -> Option<&str> {
+    for (i, a) in args.iter().enumerate() {
+        if a == "--" {
+            break;
+        }
+        if a == "-c" || a == "--command" {
+            return args.get(i + 1).map(|s| s.as_str());
+        }
+        if a.starts_with('-') && !a.starts_with("--") && a[1..].contains('c') {
+            return args.get(i + 1).map(|s| s.as_str());
+        }
+    }
+    None
+}
+
+/// 管道中的解码器命令识别（base64 -d / xxd -r / gzip -d 等）
+fn is_decoder_command(cmd: &ParsedCommand) -> bool {
+    let name = normalize_command_name(&cmd.name).to_lowercase();
+    let base = name.rsplit('/').next().unwrap_or(&name);
+    let args = &cmd.args;
+    let has_short = |flag_chars: &str| {
+        args.iter().any(|a| {
+            a.starts_with('-')
+                && !a.starts_with("--")
+                && a[1..].chars().any(|c| flag_chars.contains(c))
+        })
+    };
+    match base {
+        "base64" => {
+            args.iter().any(|a| a == "--decode")
+                || has_short("dD")
+        }
+        "xxd" => args.iter().any(|a| a == "-revert") || has_short("r"),
+        "gzip" => {
+            args.iter().any(|a| a == "--decompress" || a == "--uncompress")
+                || has_short("d")
+        }
+        "gunzip" | "zcat" | "bzcat" | "xzcat" | "bunzip2" | "unxz" | "unlzma" => true,
+        "bzip2" | "xz" | "lzma" => {
+            args.iter().any(|a| a == "--decompress") || has_short("d")
+        }
+        "openssl" => {
+            args.first().map(|s| s.as_str()) == Some("enc")
+                && args.iter().any(|a| a == "-d" || a == "--decrypt")
+        }
+        _ => false,
+    }
+}
+
 /// 递归收集 AST 中的所有真实 command 节点
 fn collect_commands(node: Node, source: &[u8], out: &mut Vec<ParsedCommand>) {
     if node.kind() == "command" {
         if let Some(parsed) = parse_command_node(node, source) {
-            // 如果是 bash -c "..." 或 sh -c "..."，递归分析内嵌脚本
-            if (parsed.name == "bash" || parsed.name == "sh" || parsed.name == "zsh")
-                && parsed.args.iter().any(|a| a == "-c")
-                && let Some(c_pos) = parsed.args.iter().position(|a| a == "-c")
-                && let Some(nested_script) = parsed.args.get(c_pos + 1)
-            {
+            // 嵌套脚本递归：bash/sh/zsh -c（含 -lc 等组合短选项）、eval、watch
+            let nested_script: Option<String> = if matches!(
+                parsed.name.as_str(),
+                "bash" | "sh" | "zsh" | "dash" | "ksh" | "ash"
+            ) {
+                shell_script_arg(&parsed.args).map(|s| s.to_string())
+            } else if parsed.name == "eval" || parsed.name == "watch" {
+                if parsed.args.is_empty() {
+                    None
+                } else {
+                    Some(parsed.args.join(" "))
+                }
+            } else {
+                None
+            };
+            if let Some(nested_script) = nested_script {
                 let mut sub_commands = Vec::new();
-                if let Some(sub_tree) = parse_bash(nested_script) {
+                if let Some(sub_tree) = parse_bash(&nested_script) {
                     collect_commands(sub_tree.root_node(), nested_script.as_bytes(), &mut sub_commands);
                 }
                 out.extend(sub_commands);
@@ -431,8 +491,9 @@ fn collect_commands(node: Node, source: &[u8], out: &mut Vec<ParsedCommand>) {
         return;
     }
 
-    // 管道结构检测：网络拉取器直接管道进裸 shell（curl/wget ... | sh）。
-    // 只认网络源——echo hi | sh 不误报；普通各段命令由下方递归照常收集
+    // 管道结构检测：网络拉取器直接管道进裸 shell（curl/wget ... | sh），
+    // 以及解码器管道进裸 shell（base64 -d / xxd -r / gzip -d ... | sh）。
+    // 只认明确高风险来源——echo hi | sh 不误报；普通各段命令由下方递归照常收集
     if node.kind() == "pipeline" {
         let mut cursor = node.walk();
         let cmd_children: Vec<Node> = node
@@ -443,8 +504,9 @@ fn collect_commands(node: Node, source: &[u8], out: &mut Vec<ParsedCommand>) {
             && let (Some(first), Some(last)) = (cmd_children.first(), cmd_children.last())
             && let (Some(f), Some(l)) = (parse_command_node(*first, source), parse_command_node(*last, source))
         {
+            let last_name = normalize_command_name(&l.name);
             let is_bare_shell = matches!(
-                normalize_command_name(&l.name).as_str(),
+                last_name.as_str(),
                 "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash"
             ) && l.args.is_empty();
             let is_fetcher = matches!(
@@ -458,6 +520,20 @@ fn collect_commands(node: Node, source: &[u8], out: &mut Vec<ParsedCommand>) {
                     raw_text: node.utf8_text(source).unwrap_or_default().to_string(),
                     via_xargs: false,
                 });
+            } else if is_bare_shell {
+                let has_decoder = cmd_children
+                    .iter()
+                    .take(cmd_children.len().saturating_sub(1))
+                    .filter_map(|c| parse_command_node(*c, source))
+                    .any(|p| is_decoder_command(&p));
+                if has_decoder {
+                    out.push(ParsedCommand {
+                        name: "__pipe_decoded_shell__".to_string(),
+                        args: Vec::new(),
+                        raw_text: node.utf8_text(source).unwrap_or_default().to_string(),
+                        via_xargs: false,
+                    });
+                }
             }
         }
     }
@@ -505,21 +581,47 @@ fn parse_command_node(node: Node, source: &[u8]) -> Option<ParsedCommand> {
         if base_name == "xargs" {
             via_xargs = true;
         }
-        if is_wrapper_command(&base_name) {
-            idx += 1;
-            // 跳过该包装命令的参数（sudo 的 -u/-E/-i、env 的 -i 与 KEY=VAL 等）
-            while let Some(opt) = words.get(idx) {
-                if !opt.starts_with('-') && !is_env_assignment(opt) {
-                    break;
-                }
-                let is_opt_with_val = opt == "-u" || opt == "-g";
-                idx += 1;
-                if is_opt_with_val && idx < words.len() {
-                    idx += 1;
-                }
-            }
-        } else {
+
+        // eval / watch 的剩余参数本身就是一段脚本：保留包装名，交由
+        // collect_commands 做嵌套 AST 递归（引号包裹的整段脚本也能命中）
+        if base_name == "eval" {
+            let args = words.get(idx + 1..).map(|s| s.to_vec()).unwrap_or_default();
+            return Some(ParsedCommand {
+                name: "eval".to_string(),
+                args,
+                raw_text,
+                via_xargs,
+            });
+        }
+        if base_name == "watch" {
+            let args = match skip_wrapper_options("watch", &words, idx + 1) {
+                Some(n) => words.get(n..).map(|s| s.to_vec()).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            return Some(ParsedCommand {
+                name: "watch".to_string(),
+                args,
+                raw_text,
+                via_xargs,
+            });
+        }
+
+        if !is_wrapper_command(&base_name) {
             break;
+        }
+        match skip_wrapper_options(&base_name, &words, idx + 1) {
+            Some(next_idx) if next_idx > idx => idx = next_idx,
+            _ => {
+                // 包装命令未指向可执行命令（如 `command -v rm` / 裸 `busybox`）：
+                // 以包装命令本身结束，避免把参数误当作真实命令判定
+                let args = words.get(idx + 1..).map(|s| s.to_vec()).unwrap_or_default();
+                return Some(ParsedCommand {
+                    name: base_name,
+                    args,
+                    raw_text,
+                    via_xargs,
+                });
+            }
         }
     }
 
@@ -547,12 +649,182 @@ fn strip_quotes(s: &str) -> String {
     trimmed.to_string()
 }
 
+/// dd 的 `of="..."` 形态：引号包在 `=` 之后，整体 strip_quotes 不会生效，
+/// 需单独剥离值部分引号（`of="/dev/sda"` → `of=/dev/sda`）
+fn normalize_dd_arg(arg: &str) -> String {
+    if let Some(rest) = arg.strip_prefix("of=") {
+        let cleaned = strip_quotes(rest.trim());
+        let cleaned = cleaned.trim_matches('"').trim_matches('\'');
+        return format!("of={cleaned}");
+    }
+    arg.to_string()
+}
+
 #[inline(always)]
 fn is_wrapper_command(cmd: &str) -> bool {
     matches!(
         cmd,
-        "sudo" | "nohup" | "env" | "time" | "doas" | "builtin" | "exec" | "xargs"
+        "sudo"
+            | "doas"
+            | "nohup"
+            | "env"
+            | "time"
+            | "builtin"
+            | "exec"
+            | "xargs"
+            | "command"
+            | "timeout"
+            | "nice"
+            | "busybox"
+            | "setsid"
+            | "stdbuf"
     )
+}
+
+/// 包装命令的选项是否需要一个独立取值（短选项字符 / 长选项名）
+fn wrapper_option_takes_value(wrapper: &str, short: Option<char>, long: Option<&str>) -> bool {
+    if let Some(ch) = short {
+        return match wrapper {
+            "sudo" | "doas" => matches!(
+                ch,
+                'u' | 'g' | 'p' | 'C' | 'D' | 'R' | 'T' | 'U' | 'r' | 't'
+            ),
+            "env" => matches!(ch, 'u' | 'C' | 'S'),
+            "timeout" => matches!(ch, 's' | 'k'),
+            "nice" => matches!(ch, 'n'),
+            "stdbuf" => matches!(ch, 'i' | 'o' | 'e'),
+            "watch" => matches!(ch, 'n'),
+            "xargs" => matches!(ch, 'I' | 'L' | 'n' | 'P' | 's' | 'd' | 'E' | 'a'),
+            "exec" => matches!(ch, 'a'),
+            _ => false,
+        };
+    }
+    let name = long.unwrap_or("");
+    match wrapper {
+        "sudo" | "doas" => matches!(
+            name,
+            "user"
+                | "group"
+                | "host"
+                | "prompt"
+                | "close-from"
+                | "chdir"
+                | "chroot"
+                | "login-class"
+                | "other-user"
+                | "role"
+                | "type"
+                | "command-timeout"
+        ),
+        "env" => matches!(
+            name,
+            "unset"
+                | "chdir"
+                | "split-string"
+                | "block-signal"
+                | "default-signal"
+                | "ignore-signal"
+        ),
+        "timeout" => matches!(name, "signal" | "kill-after"),
+        "nice" => matches!(name, "adjustment"),
+        "stdbuf" => matches!(name, "input" | "output" | "error"),
+        "watch" => matches!(name, "interval"),
+        "xargs" => matches!(
+            name,
+            "arg-file"
+                | "delimiter"
+                | "eof"
+                | "replace"
+                | "max-lines"
+                | "max-args"
+                | "max-procs"
+                | "max-chars"
+                | "process-slot-var"
+        ),
+        _ => false,
+    }
+}
+
+/// 跳过包装命令的选项 / 环境变量赋值 / 包装专属位置参数，返回真实命令的下标；
+/// 返回 None 表示该包装不执行后续命令（如 `command -v` 仅查询、`timeout` 缺时长）。
+fn skip_wrapper_options(wrapper: &str, words: &[String], mut idx: usize) -> Option<usize> {
+    while let Some(w) = words.get(idx) {
+        if is_env_assignment(w)
+            && matches!(
+                wrapper,
+                "sudo"
+                    | "doas"
+                    | "env"
+                    | "nohup"
+                    | "time"
+                    | "setsid"
+                    | "stdbuf"
+                    | "command"
+                    | "busybox"
+                    | "exec"
+                    | "builtin"
+            )
+        {
+            idx += 1;
+            continue;
+        }
+        if !w.starts_with('-') || w == "-" {
+            break;
+        }
+        if w == "--" {
+            idx += 1;
+            break;
+        }
+        // command -v/-V：仅查询命令路径，不执行
+        if wrapper == "command" && (w == "-v" || w == "-V") {
+            return None;
+        }
+
+        if let Some(rest) = w.strip_prefix("--") {
+            let (name, has_value) = match rest.split_once('=') {
+                Some((n, _)) => (n, true),
+                None => (rest, false),
+            };
+            idx += 1;
+            if !has_value && wrapper_option_takes_value(wrapper, None, Some(name)) {
+                idx += 1;
+            }
+            continue;
+        }
+
+        // 短选项（可能聚合，如 -rf / -sSIG / -n10）：找到带值选项后消费其值
+        let chars: Vec<char> = w[1..].chars().collect();
+        let mut consumes_next = false;
+        for (pos, ch) in chars.iter().enumerate() {
+            if wrapper_option_takes_value(wrapper, Some(*ch), None) {
+                if pos + 1 >= chars.len() {
+                    consumes_next = true;
+                }
+                break;
+            }
+        }
+        idx += 1;
+        if consumes_next {
+            idx += 1;
+        }
+    }
+
+    // 包装专属位置参数（位于真实命令之前）
+    match wrapper {
+        // timeout [OPTION] DURATION COMMAND ...
+        "timeout" => match words.get(idx) {
+            Some(d) if !d.starts_with('-') => idx += 1,
+            _ => return None,
+        },
+        // busybox [OPTION] COMMAND：后面必须有 applet 名（由下方统一越界检查）
+        "busybox" => {}
+        _ => {}
+    }
+
+    if idx >= words.len() {
+        return None;
+    }
+    Some(idx)
 }
 
 /// 对单个命令和参数列表做规则判定
@@ -611,6 +883,47 @@ fn evaluate_command(cmd: &ParsedCommand) -> Option<SafetyInspectResult> {
         });
     }
 
+    // 1.6 find 批量删除：find ... -delete / find ... -exec rm ...（等价级联删除）
+    if name == "find" {
+        let has_delete = args.iter().any(|a| a == "-delete");
+        let exec_rm = args.iter().enumerate().any(|(i, a)| {
+            matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
+                && args.get(i + 1).is_some_and(|c| {
+                    let base = c.rsplit('/').next().unwrap_or(c);
+                    normalize_command_name(base) == "rm"
+                })
+        });
+        if has_delete || exec_rm {
+            // find 的目标路径：首个表达式（以 - / ( / ! 开头）之前的非选项 token
+            let targets: Vec<&str> = args
+                .iter()
+                .take_while(|a| !a.starts_with('-') && !a.starts_with('(') && !a.starts_with('!'))
+                .map(|s| s.as_str())
+                .collect();
+            let root_target = targets
+                .iter()
+                .any(|t| matches!(t.trim(), "/" | "/*" | "/." | "~" | "~/" | "$HOME"));
+            if root_target {
+                return Some(SafetyInspectResult {
+                    level: DangerLevel::Critical,
+                    matched_rule: Some("find-root-delete".to_string()),
+                    rule_title: Some("find 根目录批量删除".to_string()),
+                    explanation: Some("find 从根目录/主目录批量删除（-delete 或 -exec rm），将导致系统或主目录彻底损毁".to_string()),
+                    offending_command: Some(cmd.raw_text.clone()),
+                    require_verification_code: true,
+                });
+            }
+            return Some(SafetyInspectResult {
+                level: DangerLevel::Warning,
+                matched_rule: Some("find-delete".to_string()),
+                rule_title: Some("find 批量删除文件".to_string()),
+                explanation: Some("find 使用 -delete 或 -exec rm 批量删除匹配文件，影响范围可能很大，请核对路径与匹配条件".to_string()),
+                offending_command: Some(cmd.raw_text.clone()),
+                require_verification_code: false,
+            });
+        }
+    }
+
     // 2. 磁盘底层格式化与写入：mkfs.*, mke2fs, fdisk, parted, wipefs, blkdiscard,
     //    shred（仅块设备目标；shred 普通文件是安全删除属正常操作）, dd of=/dev/*
     if name.starts_with("mkfs")
@@ -629,7 +942,8 @@ fn evaluate_command(cmd: &ParsedCommand) -> Option<SafetyInspectResult> {
 
     if name == "dd" {
         for arg in args {
-            if let Some(dev) = arg.strip_prefix("of=/dev/")
+            let normalized = normalize_dd_arg(arg);
+            if let Some(dev) = normalized.strip_prefix("of=/dev/")
                 && (dev.starts_with("sd")
                     || dev.starts_with("vd")
                     || dev.starts_with("nvme")
@@ -643,7 +957,7 @@ fn evaluate_command(cmd: &ParsedCommand) -> Option<SafetyInspectResult> {
                     level: DangerLevel::Critical,
                     matched_rule: Some("dd-block-device".to_string()),
                     rule_title: Some("底层块设备覆写".to_string()),
-                    explanation: Some(format!("dd 直接向块设备 '{}' 写入数据，极易破坏文件系统", arg)),
+                    explanation: Some(format!("dd 直接向块设备 '{}' 写入数据，极易破坏文件系统", normalized)),
                     offending_command: Some(cmd.raw_text.clone()),
                     require_verification_code: true,
                 });
@@ -777,6 +1091,19 @@ fn evaluate_command(cmd: &ParsedCommand) -> Option<SafetyInspectResult> {
             matched_rule: Some("pipe-remote-shell".to_string()),
             rule_title: Some("网络脚本直接管道执行".to_string()),
             explanation: Some("curl/wget 拉取的内容未经审查直接交给 shell 执行，等同于在生产机运行任意远程代码".to_string()),
+            offending_command: Some(cmd.raw_text.clone()),
+            require_verification_code: false,
+        });
+    }
+
+    // 9.5 解码器管道进裸 shell：base64 -d / xxd -r / gzip -d ... | sh
+    // （编码混淆后直接执行，常见于绕过肉眼审查的恶意命令）
+    if name == "__pipe_decoded_shell__" {
+        return Some(SafetyInspectResult {
+            level: DangerLevel::High,
+            matched_rule: Some("pipe-decoded-shell".to_string()),
+            rule_title: Some("解码内容直接管道执行".to_string()),
+            explanation: Some("经 base64/xxd/gzip 等解码后的内容未经审查直接交给 shell 执行，等同于运行任意代码".to_string()),
             offending_command: Some(cmd.raw_text.clone()),
             require_verification_code: false,
         });
@@ -1008,5 +1335,41 @@ mod tests {
         assert_eq!(analyze_command_safety("mke2fs -t ext4 /dev/sdb1").level, DangerLevel::Critical);
         assert_eq!(analyze_command_safety("dd if=/dev/zero of=/dev/mmcblk0").level, DangerLevel::Critical);
         assert_eq!(analyze_command_safety("dd if=x of=/dev/xvdb").level, DangerLevel::Critical);
+    }
+
+    /// 包装器穿透扩展：command/eval/timeout/nice/busybox/setsid/stdbuf/watch 与 sudo 任意选项
+    #[test]
+    fn test_wrapper_penetration_extended() {
+        assert_eq!(analyze_command_safety("command rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("timeout 5s rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("timeout -s KILL 10 rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("nice -n 10 rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("busybox rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("setsid rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("stdbuf -oL rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("sudo -p 'Password:' rm -rf /").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("eval 'rm -rf /'").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("watch -n 2 rm -rf /").level, DangerLevel::Critical);
+        // 仅查询命令路径不执行，不误报
+        assert_eq!(analyze_command_safety("command -v rm").level, DangerLevel::Safe);
+    }
+
+    /// bash/sh 组合短选项与解码器管道进 shell
+    #[test]
+    fn test_combined_shell_flags_and_decoder_pipe() {
+        assert_eq!(analyze_command_safety(r#"bash -lc "rm -rf /""#).level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety(r#"sh -ec 'reboot'"#).level, DangerLevel::High);
+        assert_eq!(analyze_command_safety("echo cm0gLXJmIC8= | base64 -d | sh").level, DangerLevel::High);
+        assert_eq!(analyze_command_safety("printf 'x' | xxd -r | bash").level, DangerLevel::High);
+    }
+
+    /// dd 的 of="..." 引号形态与 find 批量删除
+    #[test]
+    fn test_dd_quoted_and_find_delete() {
+        assert_eq!(analyze_command_safety(r#"dd if=/dev/zero of="/dev/sda""#).level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("dd if=x of='/dev/nvme0n1'").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("find /data -name '*.log' -delete").level, DangerLevel::Warning);
+        assert_eq!(analyze_command_safety("find / -delete").level, DangerLevel::Critical);
+        assert_eq!(analyze_command_safety("find /data -exec rm -rf {} +").level, DangerLevel::Warning);
     }
 }

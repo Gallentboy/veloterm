@@ -6,7 +6,7 @@
 
 export interface RedisCommandDoc {
   label: string;
-  /** 分组说明（补详情栏） */
+  /** 分组 i18n key（补详情栏） */
   detail: string;
   /** 插入骨架（参数占位用 key/index 等惯用名） */
   insertText: string;
@@ -14,7 +14,7 @@ export interface RedisCommandDoc {
 
 export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][] }[] = [
   {
-    group: '通用',
+    group: 'db.redisGroup.general',
     commands: [
       ['DEL key [key ...]', 'DEL k1 k2'],
       ['EXISTS key', 'EXISTS key'],
@@ -41,7 +41,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: 'String',
+    group: 'db.redisGroup.string',
     commands: [
       ['GET key', 'GET key'],
       ['SET key value [EX s] [PX ms] [NX|XX] [KEEPTTL]', 'SET key value'],
@@ -65,7 +65,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: 'Hash',
+    group: 'db.redisGroup.hash',
     commands: [
       ['HGET key field', 'HGET key field'],
       ['HSET key field value [field value ...]', 'HSET key field value'],
@@ -85,7 +85,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: 'List',
+    group: 'db.redisGroup.list',
     commands: [
       ['LPUSH key element [element ...]', 'LPUSH key a b'],
       ['RPUSH key element [element ...]', 'RPUSH key a b'],
@@ -107,7 +107,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: 'Set',
+    group: 'db.redisGroup.set',
     commands: [
       ['SADD key member [member ...]', 'SADD key m1 m2'],
       ['SREM key member [member ...]', 'SREM key member'],
@@ -129,7 +129,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: 'Sorted Set',
+    group: 'db.redisGroup.sortedSet',
     commands: [
       ['ZADD key [NX|XX] [GT|LT] score member [score member ...]', 'ZADD key 100 member'],
       ['ZSCORE key member', 'ZSCORE key member'],
@@ -156,7 +156,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: 'Stream',
+    group: 'db.redisGroup.stream',
     commands: [
       ['XADD key [NOMKSTREAM] [MAXLEN n] * field value [field value ...]', 'XADD key * f v'],
       ['XLEN key', 'XLEN key'],
@@ -177,7 +177,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: '服务器',
+    group: 'db.redisGroup.server',
     commands: [
       ['INFO [section]', 'INFO memory'],
       ['CONFIG GET parameter', 'CONFIG GET maxmemory'],
@@ -214,7 +214,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: '脚本/事务',
+    group: 'db.redisGroup.scripting',
     commands: [
       ['EVAL script numkeys [key ...] [arg ...]', "EVAL \"return 1\" 0"],
       ['EVALSHA sha1 numkeys [key ...] [arg ...]', 'EVALSHA sha1 0'],
@@ -231,7 +231,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: '发布订阅',
+    group: 'db.redisGroup.pubsub',
     commands: [
       ['PUBLISH channel message', 'PUBLISH ch hello'],
       ['SUBSCRIBE channel [channel ...]', 'SUBSCRIBE ch'],
@@ -243,7 +243,7 @@ export const REDIS_COMMAND_GROUPS: { group: string; commands: [string, string][]
     ],
   },
   {
-    group: '集群',
+    group: 'db.redisGroup.cluster',
     commands: [
       ['CLUSTER INFO', 'CLUSTER INFO'],
       ['CLUSTER NODES', 'CLUSTER NODES'],

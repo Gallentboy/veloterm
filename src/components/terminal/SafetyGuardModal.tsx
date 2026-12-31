@@ -2,9 +2,11 @@ import { AlertTriangle, ShieldAlert, Terminal } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import type { HostEnvironmentLevel } from '@/hosts/types';
 import type { SafetyInspectResult } from '@/services/safetyGuardService';
+import { cn } from '@/lib/utils';
 
 interface SafetyGuardModalProps {
   isOpen: boolean;
@@ -47,10 +49,8 @@ export function SafetyGuardModal({
 
   const levelColor =
     inspectResult.level === 'critical'
-      ? 'text-red-500 bg-red-500/10 border-red-500/30'
-      : inspectResult.level === 'high'
-      ? 'text-amber-500 bg-amber-500/10 border-amber-500/30'
-      : 'text-yellow-500 bg-yellow-500/10 border-yellow-500/30';
+      ? 'text-destructive bg-destructive/10 border-destructive/30'
+      : 'text-warning bg-warning/10 border-warning/30';
 
   const badgeText =
     inspectResult.level === 'critical'
@@ -64,24 +64,24 @@ export function SafetyGuardModal({
       onClose={onCancel}
       title={t('safetyGuard.interceptTitle', '生产环境安全拦截')}
     >
-      <div className="space-y-4 text-sm text-foreground">
-        <div className="flex items-center gap-2 text-red-500 font-semibold -mt-1 pb-1 border-b border-border/40">
-          <ShieldAlert className="w-5 h-5 animate-pulse text-red-500" />
+      <div className="space-y-4 text-ui-base text-foreground">
+        <div className="flex items-center gap-2 border-b border-border/40 pb-2 text-ui-base font-semibold text-destructive">
+          <ShieldAlert className="size-5 animate-pulse text-destructive" />
           <span>{t('safetyGuard.interceptAlert', '高危敏感命令阻断警示')}</span>
         </div>
         {/* 顶部风险提示条 */}
-        <div className={`p-3 rounded-lg border flex items-start gap-3 ${levelColor}`}>
-          <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+        <div className={`flex items-start gap-3 rounded-lg border p-3 ${levelColor}`}>
+          <AlertTriangle className="mt-0.5 size-5 shrink-0" />
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <span className="font-bold text-xs uppercase px-1.5 py-0.5 rounded border border-current">
+              <span className="rounded border border-current px-1.5 py-0.5 text-ui-xs font-bold uppercase">
                 {badgeText}
               </span>
               <span className="font-medium">
                 {inspectResult.ruleTitle || t('safetyGuard.unknownRule', '命中安全规则')}
               </span>
             </div>
-            <p className="text-xs opacity-90 leading-relaxed">
+            <p className="text-ui-xs leading-relaxed opacity-90">
               {inspectResult.explanation ||
                 t('safetyGuard.defaultExplanation', '该命令在生产环境中执行可能导致不可逆的数据丢失或服务中断。')}
             </p>
@@ -89,13 +89,16 @@ export function SafetyGuardModal({
         </div>
 
         {/* 目标环境与主机信息 */}
-        <div className="flex items-center justify-between text-xs px-2 py-1.5 bg-muted/40 rounded border border-border/40">
-          <span className="text-muted-foreground">{t('safetyGuard.targetHost', '目标主机与环境')}:</span>
+        <div className="flex items-center justify-between rounded border border-border/40 bg-surface px-2 py-1.5 text-ui-xs">
+          <span className="text-foreground-subtle">{t('safetyGuard.targetHost', '目标主机与环境')}:</span>
           <div className="flex items-center gap-1.5 font-mono">
             <span
-              className={`px-1.5 py-0.2 rounded font-bold uppercase text-[10px] ${
-                envLevel === 'prod' ? 'bg-red-500 text-white' : 'bg-amber-500 text-black'
-              }`}
+              className={cn(
+                'rounded px-1.5 py-0.5 text-ui-xs font-bold uppercase',
+                envLevel === 'prod'
+                  ? 'bg-destructive text-destructive-foreground'
+                  : 'bg-warning text-warning-foreground',
+              )}
             >
               {envLevel.toUpperCase()}
             </span>
@@ -105,11 +108,11 @@ export function SafetyGuardModal({
 
         {/* 待执行命令详情 */}
         <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-medium">
-            <Terminal className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-1.5 text-ui-xs font-medium text-foreground-subtle">
+            <Terminal className="size-3.5" />
             <span>{t('safetyGuard.commandToRun', '拦截到的命令行')}:</span>
           </div>
-          <div className="p-2.5 bg-black/90 text-red-400 font-mono text-xs rounded border border-red-500/20 max-h-36 overflow-y-auto whitespace-pre-wrap break-all select-text">
+          <div className="max-h-36 overflow-y-auto whitespace-pre-wrap break-all rounded border border-border bg-surface p-2.5 font-mono text-ui-xs text-foreground select-text">
             {command}
           </div>
         </div>
@@ -117,25 +120,27 @@ export function SafetyGuardModal({
         {/* Critical 级别的强制确认码输入 */}
         {requireCode && (
           <div className="space-y-1.5 pt-1">
-            <label className="text-xs font-medium text-foreground flex items-center justify-between">
+            <div className="flex items-center justify-between text-ui-xs font-medium text-foreground">
               <span>{t('safetyGuard.confirmCodePrompt', '为防止肌肉记忆误触，请输入确认词')}:</span>
-              <span className="font-mono text-xs text-red-500 font-semibold select-all">
+              <span className="font-mono text-ui-xs font-semibold text-destructive select-all">
                 {expectedCode}
               </span>
-            </label>
+            </div>
             <input
               type="text"
               autoFocus
               value={verificationInput}
               onChange={(e) => setVerificationInput(e.target.value)}
               placeholder={t('safetyGuard.inputPlaceholder', '输入主机名或 CONFIRM 以解锁')}
-              className="w-full px-3 py-1.5 bg-background border border-border rounded text-sm font-mono focus:outline-none focus:ring-1 focus:ring-red-500"
+              className="w-full rounded border border-border bg-background px-3 py-1.5 font-mono text-ui-sm focus:outline-none focus:ring-1 focus:ring-destructive"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && isCodeMatched) {
                   e.preventDefault();
                   onConfirm();
                 } else if (e.key === 'Escape') {
+                  // 阻止继续冒泡到 Modal 的 window 级 Escape 监听，避免取消回调触发两次（双 Ctrl+C）
                   e.preventDefault();
+                  e.stopPropagation();
                   onCancel();
                 }
               }}
@@ -144,26 +149,19 @@ export function SafetyGuardModal({
         )}
 
         {/* 操作按钮区 */}
-        <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-border/50">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="px-3.5 py-1.5 rounded text-xs font-medium border border-border bg-background hover:bg-muted transition-colors text-foreground"
-          >
+        <div className="flex items-center justify-end gap-2.5 border-t border-border/50 pt-2">
+          <Button type="button" variant="outline" size="md" onClick={onCancel}>
             {t('safetyGuard.cancelButton', '取消执行 (Esc)')}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="destructive"
+            size="md"
             disabled={!isCodeMatched}
             onClick={onConfirm}
-            className={`px-4 py-1.5 rounded text-xs font-medium text-white transition-all shadow-sm ${
-              isCodeMatched
-                ? 'bg-red-600 hover:bg-red-700 active:scale-95'
-                : 'bg-red-600/40 cursor-not-allowed opacity-60'
-            }`}
           >
             {t('safetyGuard.confirmButton', '确认放行并执行')}
-          </button>
+          </Button>
         </div>
       </div>
     </Modal>

@@ -7,7 +7,16 @@ import { ensureBashCompletion, registerBashHostModel } from '@/editor/bashLangua
 import { attachHtmlAutoInsert } from '@/editor/htmlAutoInsert';
 import { attachFindReplaceCommands, handleEditorKeyDownCapture } from '@/editor/findReplace';
 import type { EditorFileDescriptor, MonacoDocumentCardProps } from '@/editor/types';
+import {
+  cacheEditorModel,
+  getCachedEditorModel,
+  getCachedEditorViewState,
+  setCachedEditorViewState,
+} from '@/editor/editorModelCache';
+import { monacoFontSize } from '@/lib/uiFont';
 import { Spinner } from '@/components/ui/spinner';
+
+export { disposeAllEditorModels, disposeEditorModel } from '@/editor/editorModelCache';
 
 /**
  * Monaco 文档卡片（ZCode 文档范式：外层 bg-background p-2，内层 rounded-xl 边框卡片，编辑器融入卡片）。
@@ -22,19 +31,19 @@ import { Spinner } from '@/components/ui/spinner';
  *   Rsbuild 将其识别为独立 worker chunk
  */
 
-/* —— 模块级模型 / viewState 缓存（应用生命周期存活） —— */
-
-const modelCache = new Map<number, monaco.editor.ITextModel>();
-const viewStateCache = new Map<number, monaco.editor.ICodeEditorViewState>();
+/* —— 模型 / viewState 缓存由 editorModelCache 统一管理（关闭文件时释放） —— */
 
 function getFileModel(file: EditorFileDescriptor, content: string): monaco.editor.ITextModel {
-  let model = modelCache.get(file.id);
+  let model = getCachedEditorModel(file.id);
+  if (model?.isDisposed()) {
+    model = undefined;
+  }
   if (!model) {
     const uri = monaco.Uri.parse(
       `veloterm://editor/${file.id}/${encodeURIComponent(file.fileName)}`,
     );
     model = monaco.editor.createModel(content, file.languageId, uri);
-    modelCache.set(file.id, model);
+    cacheEditorModel(file.id, model);
     // 关联远端主机：bash 补全的远端命令全集按 host 取（幂等）
     registerBashHostModel(model, file.hostId);
   } else if (model.getLanguageId() !== file.languageId) {
@@ -43,12 +52,41 @@ function getFileModel(file: EditorFileDescriptor, content: string): monaco.edito
   return model;
 }
 
+/**
+ * 从 SQL 文本粗略识别方言：编辑器里的 .sql 文件没有数据库引擎上下文，
+ * formatSqlText 缺省回落 plsql 会把 MySQL / SQLite 脚本格式化乱。
+ * 检出特征时显式传方言；PL/SQL 块（BEGIN/DECLARE…END）保持 undefined（plsql）。
+ */
+function detectSqlFormatEngine(source: string): string | undefined {
+  if (/\b(BEGIN|DECLARE)\b[\s\S]*\bEND\s*;/i.test(source) || /\bDBMS_/i.test(source)) {
+    return undefined;
+  }
+  if (
+    /`[^`]*`|AUTO_INCREMENT|ENGINE\s*=|UNSIGNED\b|LOCK\s+TABLES|SHOW\s+(TABLES|DATABASES)|LIMIT\s+\d+\s*,\s*\d+/i.test(
+      source,
+    )
+  ) {
+    return 'mysql';
+  }
+  if (
+    /PRAGMA\b|AUTOINCREMENT\b|WITHOUT\s+ROWID\b|sqlite_master|INSERT\s+OR\s+(REPLACE|IGNORE)/i.test(
+      source,
+    )
+  ) {
+    return 'sqlite';
+  }
+  if (/\$\$|::[a-zA-Z_]|ILIKE\b|JSONB\b|\bSERIAL\b|RETURNING\b/i.test(source)) {
+    return 'postgres';
+  }
+  return undefined;
+}
+
 const MONACO_EDITOR_OPTIONS = {
   theme: VELOTERM_MONACO_THEME,
   automaticLayout: true,
   fontFamily: 'var(--font-mono)',
   fontLigatures: true,
-  fontSize: 13,
+  fontSize: monacoFontSize(1),
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   renderWhitespace: 'selection',
@@ -95,7 +133,7 @@ export function MonacoDocumentCard(props: MonacoDocumentCardProps) {
     if (!editor || fileId == null || !editor.getModel()) return;
     const state = editor.saveViewState();
     if (!state) return;
-    viewStateCache.set(fileId, state);
+    setCachedEditorViewState(fileId, state);
     latestPropsRef.current.onViewStateChange(fileId, state);
   }, []);
 
@@ -127,7 +165,7 @@ export function MonacoDocumentCard(props: MonacoDocumentCardProps) {
     if (lang === 'sql' || file.fileName.toLowerCase().endsWith('.sql')) {
       try {
         const { formatSqlText } = await import('@/components/db/sqlFormat');
-        const formatted = await formatSqlText(original);
+        const formatted = await formatSqlText(original, detectSqlFormatEngine(original));
         if (formatted && formatted !== original && !model.isDisposed()) {
           editor.executeEdits('format-sql', [
             { range: model.getFullModelRange(), text: formatted, forceMoveMarkers: false },
@@ -262,7 +300,7 @@ export function MonacoDocumentCard(props: MonacoDocumentCardProps) {
       if (editor.getModel()) {
         const prevState = editor.saveViewState();
         if (prevState) {
-          viewStateCache.set(prevFileId, prevState);
+          setCachedEditorViewState(prevFileId, prevState);
           latestPropsRef.current.onViewStateChange(prevFileId, prevState);
         }
       }
@@ -281,7 +319,7 @@ export function MonacoDocumentCard(props: MonacoDocumentCardProps) {
 
     if (editor.getModel() !== model) {
       editor.setModel(model);
-      const cachedState = viewStateCache.get(file.id);
+      const cachedState = getCachedEditorViewState(file.id);
       const state =
         cachedState ?? (viewState as monaco.editor.ICodeEditorViewState | null) ?? null;
       if (state) {

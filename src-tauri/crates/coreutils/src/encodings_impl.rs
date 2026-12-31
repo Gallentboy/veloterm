@@ -36,7 +36,7 @@
 //! 进行——GNU 允许任意列宽，而 data-encoding 的 Wrap 要求列宽与位宽对齐
 //! （base32hex 的 5 位宽在 76 列不满足），故不走库内 wrap。
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 
@@ -99,7 +99,8 @@ pub fn enc_main<I: IntoIterator<Item = OsString>>(args: I) -> i32 {
         eprintln!("enc_main: unknown command '{name}'");
         return 1;
     };
-    let argv: Vec<String> = it.map(|a| a.to_string_lossy().into_owned()).collect();
+    // 保留原始 OsString 参数：FILE 操作数可能是非 UTF-8 路径（Unix）
+    let argv: Vec<OsString> = it.collect();
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
     run_spec(spec, &argv, &mut stdin, &mut stdout)
@@ -115,21 +116,38 @@ fn parse_wrap(value: &str) -> Option<usize> {
     value.parse::<usize>().ok()
 }
 
+/// 无参长选项（--decode 等）不接受 `--opt=value` 内联形态；命中返回 true
+/// 并已打印错误（调用方立即退出 1）。
+fn reject_inline_value(spec: &EncSpec, key: &str, inline: Option<&str>) -> bool {
+    if inline.is_some() {
+        eprintln!("{}: option '--{key}' doesn't allow an argument", spec.name);
+        true
+    } else {
+        false
+    }
+}
+
 /// 解析参数并执行（生产走 stdin/stdout；单测注入游标）。
 /// 返回进程退出码，错误信息自行打印到 stderr。
-fn run_spec(spec: &EncSpec, argv: &[String], stdin: &mut dyn Read, out: &mut dyn Write) -> i32 {
+/// `argv` 保留 OsString：选项按 UTF-8 解析，FILE 操作数原样保留（非 UTF-8
+/// 路径不经 lossy 转换，Unix 下可正常打开）。
+fn run_spec(spec: &EncSpec, argv: &[OsString], stdin: &mut dyn Read, out: &mut dyn Write) -> i32 {
     let mut decode = false;
     let mut ignore_garbage = false;
     let mut wrap: Option<usize> = None;
-    let mut operands: Vec<&str> = Vec::new();
+    let mut operands: Vec<&OsStr> = Vec::new();
     let mut no_more_flags = false;
 
     let mut i = 0;
-    while let Some(arg) = argv.get(i) {
-        let arg = arg.as_str();
+    while let Some(arg_os) = argv.get(i) {
         i += 1;
+        // 非 UTF-8 参数不可能是合法选项 → 原样当 FILE 操作数
+        let Some(arg) = arg_os.to_str() else {
+            operands.push(arg_os);
+            continue;
+        };
         if no_more_flags || !arg.starts_with('-') || arg == "-" {
-            operands.push(arg);
+            operands.push(arg_os);
             continue;
         }
         if arg == "--" {
@@ -142,15 +160,35 @@ fn run_spec(spec: &EncSpec, argv: &[String], stdin: &mut dyn Read, out: &mut dyn
                 None => (long, None),
             };
             match key {
-                "decode" => decode = true,
-                "ignore-garbage" => ignore_garbage = true,
+                "decode" => {
+                    if reject_inline_value(spec, key, inline) {
+                        return 1;
+                    }
+                    decode = true;
+                }
+                "ignore-garbage" => {
+                    if reject_inline_value(spec, key, inline) {
+                        return 1;
+                    }
+                    ignore_garbage = true;
+                }
                 "wrap" => {
                     let value = match inline {
                         Some(v) => v.to_string(),
                         None => match argv.get(i) {
                             Some(v) => {
                                 i += 1;
-                                v.clone()
+                                match v.to_str() {
+                                    Some(s) => s.to_string(),
+                                    None => {
+                                        eprintln!(
+                                            "{}: invalid wrap size: '{}'",
+                                            spec.name,
+                                            v.to_string_lossy()
+                                        );
+                                        return 1;
+                                    }
+                                }
                             }
                             None => {
                                 eprintln!("{}: option '--wrap' requires an argument", spec.name);
@@ -167,10 +205,16 @@ fn run_spec(spec: &EncSpec, argv: &[String], stdin: &mut dyn Read, out: &mut dyn
                     }
                 }
                 "help" => {
+                    if reject_inline_value(spec, key, inline) {
+                        return 1;
+                    }
                     let _ = print_help(spec, out);
                     return 0;
                 }
                 "version" => {
+                    if reject_inline_value(spec, key, inline) {
+                        return 1;
+                    }
                     let _ = writeln!(
                         out,
                         "{} (veloterm data-encoding {DATA_ENCODING_VERSION})",
@@ -199,7 +243,17 @@ fn run_spec(spec: &EncSpec, argv: &[String], stdin: &mut dyn Read, out: &mut dyn
                         match argv.get(i) {
                             Some(v) => {
                                 i += 1;
-                                v.clone()
+                                match v.to_str() {
+                                    Some(s) => s.to_string(),
+                                    None => {
+                                        eprintln!(
+                                            "{}: invalid wrap size: '{}'",
+                                            spec.name,
+                                            v.to_string_lossy()
+                                        );
+                                        return 1;
+                                    }
+                                }
                             }
                             None => {
                                 eprintln!("{}: option requires an argument -- 'w'", spec.name);
@@ -224,26 +278,34 @@ fn run_spec(spec: &EncSpec, argv: &[String], stdin: &mut dyn Read, out: &mut dyn
         }
     }
 
+    // -w/--wrap 只作用于编码输出（GNU 语义下解码忽略折行，这里显式拒绝混用，
+    // 避免用户误以为解码输出会折行）
+    if decode && wrap.is_some() {
+        eprintln!("{}: -w/--wrap is not valid with -d/--decode", spec.name);
+        return 1;
+    }
+
     // GNU base32/base64 仅接受单个 FILE 操作数
     let file = match operands.as_slice() {
         [] => None,
         [one] => Some(*one),
         [_, extra, ..] => {
-            eprintln!("{}: extra operand '{extra}'", spec.name);
+            eprintln!("{}: extra operand '{}'", spec.name, extra.to_string_lossy());
             return 1;
         }
     };
 
     let mut file_in;
     let input: &mut dyn Read = match file {
-        None | Some("-") => stdin,
+        None => stdin,
+        Some(path) if path == OsStr::new("-") => stdin,
         Some(path) => match File::open(path) {
             Ok(f) => {
                 file_in = f;
                 &mut file_in
             }
             Err(e) => {
-                eprintln!("{}: {path}: {e}", spec.name);
+                eprintln!("{}: {}: {e}", spec.name, path.to_string_lossy());
                 return 1;
             }
         },
@@ -468,7 +530,7 @@ mod tests {
     /// 清单，macOS 侧经本函数全量覆盖行为）
     fn run(name: &str, args: &[&str], input: &[u8]) -> (i32, Vec<u8>) {
         let spec = SPECS.iter().find(|s| s.name == name).expect(name);
-        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
         let mut stdin = Cursor::new(input.to_vec());
         let mut out = Vec::new();
         let code = run_spec(spec, &argv, &mut stdin, &mut out);
@@ -739,7 +801,41 @@ mod tests {
             assert_eq!(run(spec.name, &["--wrap"], b"").0, 1);
             assert_eq!(run(spec.name, &["a.txt", "b.txt"], b"").0, 1);
             assert_eq!(run(spec.name, &["/no/such/file"], b"").0, 1);
+            // 无参长选项带内联值必须拒绝（旧版静默忽略 =foo）
+            assert_eq!(run(spec.name, &["--decode=foo"], b"").0, 1);
+            assert_eq!(run(spec.name, &["--ignore-garbage=foo"], b"").0, 1);
+            assert_eq!(run(spec.name, &["--help=1"], b"").0, 1);
+            assert_eq!(run(spec.name, &["--version=1"], b"").0, 1);
+            // -w/--wrap 与 -d/--decode 混用报错
+            assert_eq!(run(spec.name, &["-d", "-w", "10"], b"Zm9v").0, 1);
+            assert_eq!(run(spec.name, &["--wrap=10", "--decode"], b"Zm9v").0, 1);
         }
+    }
+
+    /// FILE 操作数支持非 UTF-8 路径（Unix）：不能经 lossy 字符串转换后打开
+    #[cfg(unix)]
+    #[test]
+    fn file_operand_accepts_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = tempdir("nonutf8");
+        let mut raw = dir.as_os_str().to_os_string().into_vec();
+        raw.extend_from_slice(&[b'/', b'f', 0xFF, b'.', b'b', b'i', b'n']);
+        let path = std::path::PathBuf::from(OsString::from_vec(raw));
+        // macOS APFS/HFS+ 拒绝非 UTF-8 文件名（EILSEQ），该平台跳过；Linux 等文件系统可覆盖
+        if let Err(err) = fs::write(&path, b"foobar") {
+            eprintln!("文件系统不支持非 UTF-8 文件名，跳过测试: {err}");
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let spec = SPECS.iter().find(|s| s.name == "base64url").unwrap();
+        let argv = vec![OsString::from("-w0"), path.clone().into_os_string()];
+        let mut stdin = Cursor::new(Vec::new());
+        let mut out = Vec::new();
+        assert_eq!(run_spec(spec, &argv, &mut stdin, &mut out), 0);
+        assert_eq!(out, b"Zm9vYmFy");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 文件操作数与 `-`（stdin 显式指定）等价

@@ -13,9 +13,30 @@
 //!   并发许可同时归还。
 //! - **并发上限**：会话数受 `conn_limit` 约束（`try_acquire`，收包循环不可阻塞）；
 //!   满了丢弃新客户端的数据报并记日志（UDP 语义下丢包由客户端上层重试）。
+//! - **上游连接不阻塞收包循环**：新会话的上游 `connect_upstream`（DNS 解析 +
+//!   bind + connect）在 pump 任务内部完成（带 5s 超时），首包与连接期间到达
+//!   的数据报先在有界的会话队列（`SESSION_BACKLOG`）里排队；一个慢 DNS 不会
+//!   卡住其他客户端的数据报处理。连接失败/超时会回收会话并归还并发许可。
+//!
+//! # 已知限制：时间同步回执的反射与 key_id 区分度
+//!
+//! `VLTS` 时间同步按协议设计无鉴权（客户端先靠它校准钟差才能发数据报），
+//! 因此任何知道监听地址的人都能触发回执：
+//! - 已知 key_id：回 61 字节 HMAC 应答（请求 21 字节，约 2.9× 放大）；伪造
+//!   源地址时可被当作小流量反射源。
+//! - 未知 key_id：回 13 字节 AuthFailed 错误回执（小于请求、无放大），但与
+//!   61 字节应答的长度差构成 key_id 存在性探针（只能枚举哪些 key_id 有效，
+//!   拿不到 secret 也伪造不了 HMAC）。
+//!
+//! 协议层未做缓解，因为任何改动都会破坏线缆兼容/现有客户端：要求同步请求带
+//! 证明会让尚未对时的客户端死锁；统一回执长度会破坏固定帧长的 `decode_error`/
+//! `verify_sync_response`。部署建议：仅暴露必要端口、在防火墙/网关对 `VLTS`
+//! 限速，或把 UDP 监听器限定在可信网络；UDP 模式定位是固定目标的低敏转发
+//! （SSH 不走它），属已接受的权衡。
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,6 +54,9 @@ use crate::config::ResolvedListener;
 const MAX_DATAGRAM: usize = 65_535;
 /// 每会话「客户端 → 目标」方向的转发队列深度，满则丢该包。
 const SESSION_BACKLOG: usize = 64;
+/// 新建会话时上游连接（DNS 解析 + bind + connect）的超时：在 pump 任务内
+/// 异步进行，超时回收会话并归还并发许可。
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 单监听器共享状态：主收包循环持有，pump 任务克隆其中的 Arc 字段。
 struct UdpState {
@@ -41,10 +65,14 @@ struct UdpState {
     sessions: Arc<Mutex<HashMap<SocketAddr, Session>>>,
     conn_limit: Arc<Semaphore>,
     default_target: TargetAddr,
+    /// 会话唯一 id：pump 退出时据此只移除自己创建的会话（防旧 pump 误删
+    /// 同客户端地址重建的新会话）。
+    next_session_id: AtomicU64,
 }
 
 /// 一个客户端地址对应的转发会话。
 struct Session {
+    id: u64,
     /// 客户端 → 目标方向的入队口（pump 任务持有对端）。
     tx: mpsc::Sender<Vec<u8>>,
     last_seen: Instant,
@@ -88,6 +116,7 @@ pub async fn run_udp_on(
         sessions: Arc::new(Mutex::new(HashMap::new())),
         conn_limit,
         default_target,
+        next_session_id: AtomicU64::new(1),
     };
 
     info!(bind = %state.sock.local_addr()?, target = %state.default_target, "udp listener ready");
@@ -101,10 +130,15 @@ pub async fn run_udp_on(
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
-            _ = sweep.tick() => state.reap_idle(idle_timeout),
+            _ = sweep.tick() => {
+                state.reap_idle(idle_timeout);
+                // 回收已退出的 pump 任务句柄（上游故障/空闲回收都会结束 pump）
+                while tasks.try_join_next().is_some() {}
+            }
             received = state.sock.recv_from(&mut recv_buf) => match received {
                 Ok((n, peer)) => {
                     state.handle_client_datagram(peer, &recv_buf[..n], &mut tasks, &mut dropped_unknown).await;
+                    while tasks.try_join_next().is_some() {}
                 }
                 Err(e) => {
                     warn!(error = %e, "udp 收包失败");
@@ -236,11 +270,12 @@ impl UdpState {
                 .await;
             return;
         }
-        self.forward(peer, &entry.name, dg.payload, tasks).await;
+        self.forward(peer, &entry.name, dg.payload, tasks);
     }
 
     /// 经会话转发载荷：已有会话则入队（顺手续活）；否则在并发许可内新建会话。
-    async fn forward(&self, peer: SocketAddr, principal: &str, payload: &[u8], tasks: &mut JoinSet<()>) {
+    /// 全路径无 await（连接建立已下沉到 pump 任务），绝不阻塞单 socket 收包循环。
+    fn forward(&self, peer: SocketAddr, principal: &str, payload: &[u8], tasks: &mut JoinSet<()>) {
         let mut stale_session = false;
         {
             let mut sessions = self.sessions.lock().unwrap();
@@ -270,39 +305,81 @@ impl UdpState {
                 return;
             }
         };
-        let upstream = match connect_upstream(&self.default_target).await {
-            Ok(s) => s,
-            Err(e) => {
-                warn!(%peer, target = %self.default_target, error = %e, "UDP 上游 connect 失败，丢弃数据报");
-                return;
-            }
-        };
-        let upstream = Arc::new(upstream);
+        let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel::<Vec<u8>>(SESSION_BACKLOG);
         self.sessions.lock().unwrap().insert(
             peer,
-            Session { tx: tx.clone(), last_seen: Instant::now(), _permit: permit },
+            Session {
+                id: session_id,
+                tx: tx.clone(),
+                last_seen: Instant::now(),
+                _permit: permit,
+            },
         );
         info!(%peer, principal = %principal, target = %self.default_target, "udp session open");
-        self.spawn_pump(peer, upstream, rx, tasks);
-        // 首包不能依赖 pump 已被轮询：直接经通道缓冲投递
+        self.spawn_pump(peer, session_id, rx, tasks);
+        // 首包不能依赖 pump 已被轮询：直接经通道缓冲投递（连接建立期间到达的
+        // 后续包同样排在队列里，最多 SESSION_BACKLOG 个）
         if let Err(e) = tx.try_send(payload.to_vec()) {
             warn!(%peer, error = %e, "新建会话首包入队失败");
         }
     }
 
-    /// 会话 pump：上游回包 → 客户端；转发队列 → 上游。
-    /// 任一方向 IO 失败或通道关闭（会话被回收/监听器退出）即结束。
+    /// 会话 pump：先在上游建立连接（带超时，不占收包循环），再把上游回包发
+    /// 回客户端 / 把转发队列发往上游。任一方向 IO 失败或通道关闭（会话被
+    /// 回收/监听器退出）即结束并清理自己的会话条目。
     fn spawn_pump(
         &self,
         peer: SocketAddr,
-        upstream: Arc<UdpSocket>,
+        session_id: u64,
         mut rx: mpsc::Receiver<Vec<u8>>,
         tasks: &mut JoinSet<()>,
     ) {
         let sock = self.sock.clone();
         let sessions = self.sessions.clone();
+        let target = self.default_target.clone();
         tasks.spawn(async move {
+            let connect = tokio::time::timeout(
+                UPSTREAM_CONNECT_TIMEOUT,
+                connect_upstream(&target),
+            );
+            tokio::pin!(connect);
+            // 首包已在队列里：连接建立期间把它取出来暂存，同时借 recv 感知
+            // 会话被回收/监听器关闭（通道关闭返回 None → 立刻退出，不占
+            // 并发许可、不拖慢 shutdown）。之后不再轮询 recv，连接由 select
+            // 的 connect 分支完成。
+            let mut first_payload: Option<Vec<u8>> = None;
+            let upstream = loop {
+                tokio::select! {
+                    result = &mut connect => break match result {
+                        Ok(Ok(s)) => Arc::new(s),
+                        Ok(Err(e)) => {
+                            warn!(%peer, %target, error = %e, "UDP 上游 connect 失败，回收会话");
+                            remove_session_if(&sessions, peer, session_id);
+                            return;
+                        }
+                        Err(_) => {
+                            warn!(%peer, %target, "UDP 上游 connect 超时，回收会话");
+                            remove_session_if(&sessions, peer, session_id);
+                            return;
+                        }
+                    },
+                    first = rx.recv(), if first_payload.is_none() => match first {
+                        Some(payload) => first_payload = Some(payload),
+                        None => {
+                            debug!(%peer, "会话在建立上游连接期间关闭，放弃连接");
+                            return;
+                        }
+                    },
+                }
+            };
+            if let Some(payload) = first_payload
+                && let Err(e) = upstream.send(&payload).await
+            {
+                debug!(%peer, error = %e, "首包发送失败，会话 pump 退出");
+                remove_session_if(&sessions, peer, session_id);
+                return;
+            }
             let mut up_buf = vec![0u8; MAX_DATAGRAM];
             loop {
                 tokio::select! {
@@ -332,6 +409,8 @@ impl UdpState {
                     },
                 }
             }
+            // 只移除本 pump 创建的会话（同地址可能已被回收并重建了新会话）
+            remove_session_if(&sessions, peer, session_id);
             debug!(%peer, "udp session pump 结束");
         });
     }
@@ -346,6 +425,15 @@ impl UdpState {
         if reaped > 0 {
             info!(reaped, active = before - reaped, "回收空闲 UDP 会话");
         }
+    }
+}
+
+/// 仅当映射中仍是本会话（同 id）时才移除：旧 pump 退出不能误删同客户端
+/// 地址上重建的新会话。
+fn remove_session_if(sessions: &Mutex<HashMap<SocketAddr, Session>>, peer: SocketAddr, id: u64) {
+    let mut map = sessions.lock().unwrap();
+    if map.get(&peer).is_some_and(|s| s.id == id) {
+        map.remove(&peer);
     }
 }
 

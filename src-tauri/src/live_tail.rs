@@ -98,7 +98,7 @@ async fn cancel_stream_tasks(state: &LiveTailState, stream_id: &str) {
         map.remove(stream_id).unwrap_or_default()
     };
     for tx in senders {
-        let _ = tx.send(true);
+        let _ = tx.send_replace(true);
     }
 }
 
@@ -129,17 +129,28 @@ pub async fn live_tail_start(
     cancel_stream_tasks(&tail_state, &sid).await;
 
     let initial_lines = tail_lines.unwrap_or(50).min(1000);
-    let mut senders = Vec::with_capacity(targets.len());
-
+    // 先建全部取消通道并登记到表，再 spawn 任务：start 尚未返回时并发
+    // 到达的 stop 也能取消全部任务（旧实现 spawn 后才 insert，窗口期漏取消）
+    let mut prepared = Vec::with_capacity(targets.len());
     for target in targets {
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        senders.push(cancel_tx);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        prepared.push((target, cancel_tx, cancel_rx));
+    }
+    let senders: Vec<watch::Sender<bool>> = prepared
+        .iter()
+        .map(|(_, tx, _)| tx.clone())
+        .collect();
+    tail_state.streams.lock().await.insert(sid.clone(), senders);
 
+    for (target, _cancel_tx, mut cancel_rx) in prepared {
         let sftp = sftp_state.inner().clone();
         let ch = on_event.clone();
         let stream_key = sid.clone();
 
         tokio::spawn(async move {
+            if *cancel_rx.borrow() {
+                return;
+            }
             let target_id = target.target_id.clone();
             let _ = ch.send(LiveTailEvent::Status {
                 stream_id: stream_key.clone(),
@@ -177,23 +188,15 @@ pub async fn live_tail_start(
                             return;
                         }
                     };
-                    if let Err(e) = connect_sftp_with_state(&sftp, &session_id, chain).await {
-                        let _ = ch.send(LiveTailEvent::Status {
-                            stream_id: stream_key,
-                            target_id,
-                            status: "error".to_string(),
-                            message: Some(e),
-                        });
-                        return;
-                    }
-                    match get_sftp_ssh_handle(&sftp, &session_id).await {
-                        Some(h) => h,
-                        None => {
+                    // connect_sftp_with_state 内部已登记缓存，返回句柄可直接用
+                    match connect_sftp_with_state(&sftp, &session_id, chain).await {
+                        Ok((_client, ssh)) => ssh,
+                        Err(e) => {
                             let _ = ch.send(LiveTailEvent::Status {
                                 stream_id: stream_key,
                                 target_id,
                                 status: "error".to_string(),
-                                message: Some("SSH handle unavailable after connect".to_string()),
+                                message: Some(e),
                             });
                             return;
                         }
@@ -310,7 +313,6 @@ pub async fn live_tail_start(
         });
     }
 
-    tail_state.streams.lock().await.insert(sid, senders);
     Ok(())
 }
 

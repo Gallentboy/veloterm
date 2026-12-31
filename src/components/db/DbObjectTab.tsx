@@ -167,7 +167,7 @@ export function DbObjectTab({
           if (!cancelled) {
             // 刷新失败且已有旧数据：不整页换错误面板，内容保留、提示条告知
             if (definition == null && detail == null) setError(String(e));
-            else setNotice(`${t('dbHosts.refresh', '刷新')}失败：${String(e)}`);
+            else setNotice(t('db.refreshFailed', '刷新失败：{{error}}', { error: String(e) }));
           }
         })
         .finally(() => {
@@ -197,7 +197,7 @@ export function DbObjectTab({
         .catch((e: unknown) => {
           if (!cancelled) {
             if (definition == null && detail == null) setError(String(e));
-            else setNotice(`${t('dbHosts.refresh', '刷新')}失败：${String(e)}`);
+            else setNotice(t('db.refreshFailed', '刷新失败：{{error}}', { error: String(e) }));
           }
         })
         .finally(() => {
@@ -256,13 +256,13 @@ export function DbObjectTab({
             </span>
           ) : null}
           {detail.size ? (
-            <span className="shrink-0 rounded bg-primary/10 px-1.5 py-px font-mono text-[9px] font-semibold text-primary">
+            <span className="shrink-0 rounded bg-primary/10 px-1.5 py-px font-mono text-ui-3xs font-semibold text-primary">
               {detail.size}
             </span>
           ) : null}
           {detail.rowCount ? (
-            <span className="shrink-0 rounded bg-surface px-1.5 py-px font-mono text-[9px] text-foreground-subtle">
-              {detail.rowCount} rows
+            <span className="shrink-0 rounded bg-surface px-1.5 py-px font-mono text-ui-3xs text-foreground-subtle">
+              {detail.rowCount} {t('dataTable.rows', '行')}
             </span>
           ) : null}
           <span className="flex items-center gap-0.5">
@@ -406,7 +406,7 @@ export function DbObjectTab({
         </span>
         <span className="text-ui-xs text-foreground-subtle">{t('db.objectDefinition')}</span>
         {definition.argCount > 0 ? (
-          <span className="rounded bg-surface px-1.5 py-px font-mono text-[9px] text-foreground-subtle">
+          <span className="rounded bg-surface px-1.5 py-px font-mono text-ui-3xs text-foreground-subtle">
             {t('db.argCount', { count: definition.argCount })}
           </span>
         ) : null}

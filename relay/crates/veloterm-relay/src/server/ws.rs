@@ -209,9 +209,15 @@ pub async fn run_ws_on(
         allowed: listener.allowed.clone(),
     };
     let mut tasks: JoinSet<()> = JoinSet::new();
+    // 周期性回收已完成的连接任务句柄，避免长运行期 JoinSet 单调增长
+    let mut reap = tokio::time::interval(Duration::from_secs(30));
+    reap.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
+            _ = reap.tick() => {
+                while tasks.try_join_next().is_some() {}
+            }
             accepted = tcp.accept() => match accepted {
                 Ok((stream, peer)) => {
                     // try_acquire：握手洪峰也不能阻塞 accept 循环
@@ -231,6 +237,7 @@ pub async fn run_ws_on(
                         handshake_timeout,
                         permit,
                     ));
+                    while tasks.try_join_next().is_some() {}
                 }
                 Err(e) => {
                     warn!(error = %e, "accept 失败");

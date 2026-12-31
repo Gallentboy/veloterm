@@ -31,17 +31,33 @@ fn parse_env_vars(task: &ScheduledTask) -> std::collections::HashMap<String, Str
             k.remove(0);
         }
         let k = k.trim().to_string();
-        if !k.is_empty() {
+        if !k.is_empty() && !k.contains('=') && !k.contains('\0') {
             clean.insert(k, v);
         }
     }
     clean
 }
 
+/// 合法 POSIX 环境变量名 `[A-Za-z_][A-Za-z0-9_]*`
+fn is_valid_env_name(k: &str) -> bool {
+    let mut chars = k.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// POSIX shell 单引号安全转义
+fn shell_single_quote(v: &str) -> String {
+    format!("'{}'", v.replace('\'', "'\\''"))
+}
+
 /// 为 shell 命令准备执行文本：
-/// 1. 模板插值：将命令文本中的 $KEY、${KEY} 原地替换为对应值（按 Key 长度降序避免前缀冲突，
-///    确保中文变量名、Windows cmd.exe 等场景 100% 兑现，绝不为空）；
-/// 2. Unix / SSH 模式：前置 export KEY='VAL'; 注入，保证子命令或未被直接替换的环境也能读取。
+/// - Unix / SSH：合法标识符变量经 `export KEY='VAL';` 注入，命令里的 `$KEY` / `${KEY}`
+///   保持原样由 shell 展开；非标识符变量名（如中文变量名，POSIX 无法 export）退化为
+///   单引号字面量替换；
+/// - Windows cmd：将 `$KEY` / `${KEY}` 归一为 `%KEY%` 环境引用（值由 cmd.envs 注入环境块）。
+///
+/// 绝不把不可信值（上游 stdout/stderr 尾部等）直接拼进命令文本——旧实现的无引号文本
+/// 替换会把上游输出里的 `;` / `$()` / 引号变成命令注入或引号破坏。
 fn prepare_shell_command(
     raw_command: &str,
     env_map: &std::collections::HashMap<String, String>,
@@ -53,45 +69,73 @@ fn prepare_shell_command(
 
     let mut final_cmd = raw_command.to_string();
 
-    // 1. 文本插值替换：将 ${KEY} 和 $KEY 替换为真实值（按 key 长度降序排序）
+    // 按 key 长度降序排序，避免短前缀先替换（如 FOO 先于 FOOBAR）
     let mut sorted_keys: Vec<&String> = env_map.keys().collect();
     sorted_keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
 
+    if is_windows {
+        for k in sorted_keys {
+            if k.contains('%') || k.contains('\r') || k.contains('\n') {
+                continue;
+            }
+            let win_ref = format!("%{k}%");
+            final_cmd = final_cmd.replace(&format!("${{{k}}}"), &win_ref);
+            final_cmd = final_cmd.replace(&format!("${k}"), &win_ref);
+        }
+        return final_cmd;
+    }
+
+    let mut prefix = String::new();
     for k in sorted_keys {
-        if let Some(v) = env_map.get(k) {
-            // 替换 ${KEY}
-            let brace_pattern = format!("${{{k}}}");
-            final_cmd = final_cmd.replace(&brace_pattern, v);
-            // 替换 $KEY
-            let raw_pattern = format!("${k}");
-            final_cmd = final_cmd.replace(&raw_pattern, v);
-            // 如果是在 Windows cmd，也顺便支持 %KEY%
-            if is_windows {
-                let win_pattern = format!("%{k}%");
-                final_cmd = final_cmd.replace(&win_pattern, v);
-            }
+        let Some(v) = env_map.get(k) else { continue };
+        if is_valid_env_name(k) {
+            prefix.push_str(&format!("export {}={}; ", k, shell_single_quote(v)));
+        } else if !k.is_empty() && !k.contains('\0') {
+            let quoted = shell_single_quote(v);
+            final_cmd = final_cmd.replace(&format!("${{{k}}}"), &quoted);
+            final_cmd = final_cmd.replace(&format!("${k}"), &quoted);
         }
     }
-
-    // 2. 如果是 Unix / SSH，前置 export KEY='VAL'; 双保险注入
-    if !is_windows {
-        let mut prefix = String::new();
-        for (k, v) in env_map {
-            if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !k.is_empty() {
-                let escaped_v = v.replace('\'', "'\\''");
-                prefix.push_str(&format!("export {}='{}'; ", k, escaped_v));
-            }
-        }
-        if !prefix.is_empty() {
-            final_cmd = format!("{}{}", prefix, final_cmd);
-        }
+    if !prefix.is_empty() {
+        final_cmd = format!("{}{}", prefix, final_cmd);
     }
-
     final_cmd
 }
 
 /// stdout / stderr 各保留的尾部字节数（入库截取）
 const OUTPUT_TAIL_BYTES: usize = 2048;
+/// 子进程 / SSH 输出捕获上限（只留尾部，防大输出 OOM）
+const CAPTURE_TAIL_BYTES: usize = 64 * 1024;
+
+/// 读取流并只保留尾部 `cap` 字节（持续排空管道，避免子进程写阻塞）
+async fn read_tail_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let Some(bytes) = chunk.get(..n) else { break };
+                buf.extend_from_slice(bytes);
+                if buf.len() > cap * 2 {
+                    let excess = buf.len() - cap;
+                    buf.drain(..excess);
+                }
+            }
+        }
+    }
+    buf
+}
+
+/// 将 SSH 分片追加进尾部缓冲
+fn push_tail_bytes(buf: &mut Vec<u8>, data: &[u8], cap: usize) {
+    buf.extend_from_slice(data);
+    if buf.len() > cap * 2 {
+        let excess = buf.len() - cap;
+        buf.drain(..excess);
+    }
+}
 
 /// D1 失败通知：系统通知 + webhook
 pub async fn send_notification(task: &ScheduledTask, exit_code: Option<i32>, stderr: &str, app: &tauri::AppHandle) {
@@ -108,7 +152,8 @@ pub async fn send_notification(task: &ScheduledTask, exit_code: Option<i32>, std
     let status = if is_failure { "失败" } else { "成功" };
     let title = format!("定时任务 {}：{}", task.name, status);
     let body = if is_failure && !stderr.is_empty() {
-        format!("退出码 {:?}：{}", exit_code, &stderr[..stderr.len().min(200)])
+        let preview: String = stderr.chars().take(200).collect();
+        format!("退出码 {:?}：{}", exit_code, preview)
     } else {
         format!("任务「{}」执行{}", task.name, status)
     };
@@ -177,8 +222,6 @@ fn tail(s: &str) -> String {
 }
 
 async fn exec_local(task: &ScheduledTask) -> Result<ExecResult, String> {
-    use tokio::io::AsyncReadExt;
-
     let shell = if cfg!(windows) { "cmd" } else { "sh" };
     let flag = if cfg!(windows) { "/C" } else { "-c" };
 
@@ -203,40 +246,45 @@ async fn exec_local(task: &ScheduledTask) -> Result<ExecResult, String> {
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        // 超时 / 提前返回（future 被 drop）时自动杀死子进程
+        .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动命令失败：{e}（命令：{}）", task.command))?;
 
-    let mut stdout_buf = Vec::new();
-    let mut stderr_buf = Vec::new();
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
 
-    // 并行读 stdout/stderr + 等待退出，整体套超时
+    // 并行读 stdout/stderr（尾部有界捕获）+ 等待退出，整体套超时
     let read_and_wait = async {
-        let (r1, r2) = tokio::join!(
-            async {
-                if let Some(p) = stdout_pipe.as_mut() {
-                    let _ = p.read_to_end(&mut stdout_buf).await;
-                }
-            },
-            async {
-                if let Some(p) = stderr_pipe.as_mut() {
-                    let _ = p.read_to_end(&mut stderr_buf).await;
-                }
-            },
-        );
-        let _ = (r1, r2);
-        child.wait().await
+        let stdout_fut = async move {
+            match stdout_pipe {
+                Some(p) => read_tail_capped(p, CAPTURE_TAIL_BYTES).await,
+                None => Vec::new(),
+            }
+        };
+        let stderr_fut = async move {
+            match stderr_pipe {
+                Some(p) => read_tail_capped(p, CAPTURE_TAIL_BYTES).await,
+                None => Vec::new(),
+            }
+        };
+        let (stdout_bytes, stderr_bytes) = tokio::join!(stdout_fut, stderr_fut);
+        child.wait().await.map(|status| (status, stdout_bytes, stderr_bytes))
     };
 
     let timeout = task_timeout(task);
-    let status = tokio::time::timeout(timeout, read_and_wait)
-        .await
-        .map_err(|_| format!("执行超时（>{}s），已终止", timeout.as_secs()))?
-        .map_err(|e| format!("等待命令退出失败：{e}"))?;
+    let (status, stdout_buf, stderr_buf) = match tokio::time::timeout(timeout, read_and_wait).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => return Err(format!("等待命令退出失败：{e}")),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(format!("执行超时（>{}s），已终止", timeout.as_secs()));
+        }
+    };
 
     Ok(ExecResult {
         exit_code: status.code(),
@@ -283,10 +331,9 @@ async fn exec_ssh(task: &ScheduledTask, pool: &crate::db::DbPool) -> Result<Exec
     .await
     .map_err(|e| format!("SSH 连接失败：{e}"))?;
 
-    // 与 resource_monitor 的 ExecCapture 同型：channel → exec → read_to_string
-    use tokio::io::AsyncReadExt;
+    // 与 resource_monitor 的 ExecCapture 同型：channel → exec → 消费
     let timeout = task_timeout(task);
-    let channel = tokio::time::timeout(timeout, conn.0.channel_open_session())
+    let mut channel = tokio::time::timeout(timeout, conn.0.channel_open_session())
         .await
         .map_err(|_| format!("SSH 通道超时（>{}s）", timeout.as_secs()))?
         .map_err(|e| format!("打开 SSH 通道失败：{e}"))?;
@@ -300,30 +347,40 @@ async fn exec_ssh(task: &ScheduledTask, pool: &crate::db::DbPool) -> Result<Exec
         .await
         .map_err(|e| format!("发送命令失败：{e}"))?;
 
-    let mut stream = channel.into_stream();
-    let mut stdout_buf = String::new();
-    let stderr_buf = String::new();
-
-    // 主输出读完后，stderr 经 ExtendedData 混在同一流——russh 的
-    // read_to_string 只收 Data 分量；ExtendedData 用 wait() 消费
-    tokio::time::timeout(timeout, stream.read_to_string(&mut stdout_buf))
-        .await
-        .map_err(|_| format!("SSH 执行超时（>{}s）", timeout.as_secs()))?
-        .map_err(|e| format!("读取输出失败：{e}"))?;
-
-    // 通道已关；退出码不在此路径取（russh 0.63 的 ChannelStream 无
-    // exit_status），以 eof + 空输出视为成功（exit_code = None →
-    // record_run_extra 映射为 failed 有误，这里显式置 0：SSH 无头执行
-    // 的成功判定以「未报错且读到输出」为准）
-    conn.0
+    // 与 sftp_exec_capture_status 同型：wait() 循环分别收集 Data / ExtendedData，
+    // 并捕获远端进程真实退出码（不再硬编码 Some(0)）
+    let mut stdout_buf: Vec<u8> = Vec::new();
+    let mut stderr_buf: Vec<u8> = Vec::new();
+    let mut exit_code: Option<u32> = None;
+    let wait_result = tokio::time::timeout(timeout, async {
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Data { ref data }) => {
+                    push_tail_bytes(&mut stdout_buf, data, CAPTURE_TAIL_BYTES);
+                }
+                Some(russh::ChannelMsg::ExtendedData { ref data, .. }) => {
+                    push_tail_bytes(&mut stderr_buf, data, CAPTURE_TAIL_BYTES);
+                }
+                Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                    exit_code = Some(exit_status);
+                }
+                Some(russh::ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            }
+        }
+    })
+    .await;
+    drop(channel);
+    let _ = conn
+        .0
         .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await
-        .ok();
+        .await;
+    wait_result.map_err(|_| format!("SSH 执行超时（>{}s）", timeout.as_secs()))?;
 
     Ok(ExecResult {
-        exit_code: Some(0),
-        stdout_tail: tail(&stdout_buf),
-        stderr_tail: tail(&stderr_buf),
+        exit_code: exit_code.map(|c| c as i32),
+        stdout_tail: tail(&String::from_utf8_lossy(&stdout_buf)),
+        stderr_tail: tail(&String::from_utf8_lossy(&stderr_buf)),
     })
 }
 

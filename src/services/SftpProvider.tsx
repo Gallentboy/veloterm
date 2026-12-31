@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -18,7 +19,7 @@ import {
   type SftpPanelState,
   type SftpSessionDescriptor,
 } from './sftpPanelState';
-import { closeSftp } from './sftpService';
+import { closeSftpIfUnused } from './sftpService';
 
 export interface SftpContextValue {
   sessions: SftpSessionDescriptor[];
@@ -38,6 +39,21 @@ export function SftpProvider({ children }: { children: ReactNode }) {
   const [panelState, setPanelState] = useState<SftpPanelState>(() =>
     readStoredSftpPanelState(),
   );
+  // panelState 的同步镜像：createSession 需要立即返回新 id（不能依赖 React
+  // 批处理执行 updater，也不能在 updater 里做副作用——StrictMode 会双调用）
+  const panelStateRef = useRef(panelState);
+
+  const updatePanelState = useCallback(
+    (updater: (current: SftpPanelState) => SftpPanelState): SftpPanelState => {
+      const next = updater(panelStateRef.current);
+      if (next !== panelStateRef.current) {
+        panelStateRef.current = next;
+        setPanelState(next);
+      }
+      return next;
+    },
+    [],
+  );
 
   useEffect(() => {
     persistSftpPanelState(panelState);
@@ -45,47 +61,67 @@ export function SftpProvider({ children }: { children: ReactNode }) {
 
   const createSession = useCallback(
     (params: { hostId: number; hostName: string; initialPath?: string }) => {
-      let createdId = 0;
-      setPanelState((current) => {
-        const { state, session } = addSftpSession(current, params);
-        createdId = session.id;
-        return state;
-      });
-      return createdId;
+      const { state, session } = addSftpSession(panelStateRef.current, params);
+      updatePanelState(() => state);
+      return session.id;
     },
-    [],
+    [updatePanelState],
   );
 
-  const closeSession = useCallback((sessionId: number) => {
-    setPanelState((current) => {
-      const session = current.sessions[sessionId];
-      if (session) {
-        // 如果关闭当前 Tab 后，没有其他打开的 Tab 属于同一主机，则通知后端关闭连接并清理缓存
-        const hasOtherSameHost = current.sessionIds
-          .filter((id) => id !== sessionId)
-          .some((id) => current.sessions[id]?.hostId === session.hostId);
-        if (!hasOtherSameHost) {
-          void closeSftp(String(session.hostId)).catch((err) => {
-            console.warn('[SFTP] Failed to close backend session on tab close:', err);
-          });
-        }
+  const closeSession = useCallback(
+    (sessionId: number) => {
+      updatePanelState((current) => removeSftpSession(current, sessionId).state);
+    },
+    [updatePanelState],
+  );
+
+  // 关闭 Tab 后的后端清理放在状态提交后的副作用里（不在 setState updater 内做副作用：
+  // StrictMode 会双调用 updater、并发渲染也可能丢弃更新）。后端会话以 String(hostId)
+  // 为键被其他功能共享（远程文件选择器/归档编辑器/预览等），只有该主机最后一个 Tab
+  // 关闭且无在途共享操作时才关闭连接；否则保留连接供其他消费方继续使用。
+  const prevPanelStateRef = useRef(panelState);
+  useEffect(() => {
+    const prev = prevPanelStateRef.current;
+    prevPanelStateRef.current = panelState;
+    if (prev === panelState) return;
+    const collectHostIds = (state: SftpPanelState): Set<number> => {
+      const ids = new Set<number>();
+      for (const id of state.sessionIds) {
+        const session = state.sessions[id];
+        if (session) ids.add(session.hostId);
       }
-      const { state } = removeSftpSession(current, sessionId);
-      return state;
-    });
-  }, []);
+      return ids;
+    };
+    const prevHostIds = collectHostIds(prev);
+    const nextHostIds = collectHostIds(panelState);
+    for (const hostId of prevHostIds) {
+      if (nextHostIds.has(hostId)) continue;
+      void closeSftpIfUnused(String(hostId)).catch((err) => {
+        console.warn('[SFTP] Failed to close backend session on tab close:', err);
+      });
+    }
+  }, [panelState]);
 
-  const activateSession = useCallback((sessionId: number) => {
-    setPanelState((current) => activateSftpSession(current, sessionId));
-  }, []);
+  const activateSession = useCallback(
+    (sessionId: number) => {
+      updatePanelState((current) => activateSftpSession(current, sessionId));
+    },
+    [updatePanelState],
+  );
 
-  const updateSessionPath = useCallback((sessionId: number, path: string) => {
-    setPanelState((current) => updateSftpSessionPath(current, sessionId, path));
-  }, []);
+  const updateSessionPath = useCallback(
+    (sessionId: number, path: string) => {
+      updatePanelState((current) => updateSftpSessionPath(current, sessionId, path));
+    },
+    [updatePanelState],
+  );
 
-  const renameSession = useCallback((sessionId: number, customTitle: string | null) => {
-    setPanelState((current) => renameSftpSession(current, sessionId, customTitle));
-  }, []);
+  const renameSession = useCallback(
+    (sessionId: number, customTitle: string | null) => {
+      updatePanelState((current) => renameSftpSession(current, sessionId, customTitle));
+    },
+    [updatePanelState],
+  );
 
   const sessions = useMemo(
     () =>

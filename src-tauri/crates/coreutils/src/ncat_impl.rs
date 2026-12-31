@@ -18,8 +18,8 @@
 //!
 //! # DLL 搜索路径
 //!
-//! 与 nmapffi 同一套约定：安装后 coreutils.exe 与 ncatffi.dll 同在安装根；
-//! 用户经 `tools\ncat.exe` 硬链接短名启动时按 exe 同目录 → 上级目录搜索。
+//! 与 nmapffi 同一套约定：安装后 ncatffi.dll 在安装根 `lib/` 子目录；候选按
+//! 本级 lib/ → 上级 lib/ → 同目录平铺兜底搜索（共享模块 `crate::dll_paths`）。
 //!
 //! # 数据文件
 //!

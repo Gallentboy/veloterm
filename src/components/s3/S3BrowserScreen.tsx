@@ -151,19 +151,19 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
       profiles.map((p) => ({
         value: p.id,
         label: p.name,
-        subLabel: p.endpoint,
+        description: p.endpoint,
       })),
     [profiles],
   );
 
   const expiryOptions = useMemo(
     () => [
-      { value: '300', label: '5 min' },
-      { value: '3600', label: '1 hour' },
-      { value: '86400', label: '24 hours' },
-      { value: '604800', label: '7 days' },
+      { value: '300', label: t('s3Browser.expiry5Min', '5 分钟') },
+      { value: '3600', label: t('s3Browser.expiry1Hour', '1 小时') },
+      { value: '86400', label: t('s3Browser.expiry24Hours', '24 小时') },
+      { value: '604800', label: t('s3Browser.expiry7Days', '7 天') },
     ],
-    [],
+    [t],
   );
 
   const persistProfiles = useCallback(async (next: S3Profile[]) => {
@@ -502,14 +502,14 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
             type="text"
             value={formAccessKey}
             onChange={(e) => setFormAccessKey(e.target.value)}
-            placeholder="Access Key"
+            placeholder={t('s3Browser.accessKeyPlaceholder', 'Access Key')}
             className="h-7 w-36 rounded border border-border/70 bg-background px-2 font-mono outline-none focus:border-terminal-blue"
           />
           <input
             type="password"
             value={formSecretKey}
             onChange={(e) => setFormSecretKey(e.target.value)}
-            placeholder="Secret Key"
+            placeholder={t('s3Browser.secretKeyPlaceholder', 'Secret Key')}
             className="h-7 w-36 rounded border border-border/70 bg-background px-2 font-mono outline-none focus:border-terminal-blue"
           />
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground-subtle select-none">
@@ -517,7 +517,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
               checked={formPathStyle}
               onChange={setFormPathStyle}
             />
-            <span>Path-Style</span>
+            <span>{t('s3Browser.pathStyle', '路径风格（Path-Style）')}</span>
           </label>
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground-subtle select-none">
             <Checkbox
@@ -550,7 +550,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
         {/* Bucket 侧栏 */}
         <div className="flex w-52 shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
           <div className="border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs font-semibold text-foreground">
-            Buckets ({buckets.length})
+            {t('s3Browser.bucketsTitle', '存储桶 ({{count}})', { count: buckets.length })}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
             {buckets.map((b) => (
@@ -653,7 +653,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
                       <td className="px-2 py-1.5 font-mono text-foreground-subtle">
                         {item.isDir ? '-' : formatBytes(item.size)}
                       </td>
-                      <td className="px-2 py-1.5 font-mono text-[11px] text-foreground-subtlest">
+                      <td className="px-2 py-1.5 font-mono text-ui-2xs text-foreground-subtlest">
                         {item.lastModified ? item.lastModified.replace('T', ' ').slice(0, 19) : '-'}
                       </td>
                       <td className="px-3 py-1.5 text-right">
@@ -732,7 +732,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
           <div className="flex w-[420px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-surface/40">
             <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-surface/70 px-3 py-2 text-ui-xs">
               <span className="min-w-0 flex-1 truncate font-mono font-semibold text-foreground">
-                {preview?.key ?? 'Presigned URL'}
+                {preview?.key ?? t('s3Browser.presignedUrlTitle', '预签名 URL')}
               </span>
               <Button
                 type="button"
@@ -749,7 +749,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
             </div>
 
             {preview ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-3 py-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 px-3 py-1.5 text-ui-2xs">
                 <span className="font-mono text-foreground-subtlest">
                   {preview.contentType} · {formatBytes(preview.size)}
                 </span>
@@ -776,8 +776,8 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
 
             {presignedUrl ? (
               <div className="flex flex-col gap-1.5 border-b border-border/50 bg-background/70 p-2.5">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-terminal-blue">
-                  <span>Presigned URL</span>
+                <div className="flex items-center justify-between text-ui-2xs font-semibold text-terminal-blue">
+                  <span>{t('s3Browser.presignedUrlTitle', '预签名 URL')}</span>
                   <Button
                     type="button"
                     size="xs"
@@ -792,7 +792,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
                     <span>{t('s3Browser.copyUrl')}</span>
                   </Button>
                 </div>
-                <div className="max-h-20 overflow-auto rounded border border-border/50 bg-surface p-1.5 font-mono text-[10.5px] break-all text-foreground-subtle">
+                <div className="max-h-20 overflow-auto rounded border border-border/50 bg-surface p-1.5 font-mono text-ui-xs break-all text-foreground-subtle">
                   {presignedUrl}
                 </div>
               </div>
@@ -810,7 +810,7 @@ export const S3BrowserScreen = memo(function S3BrowserScreen() {
                   className="max-h-full max-w-full rounded border border-border/40 object-contain"
                 />
               ) : preview?.text !== null && preview?.text !== undefined ? (
-                <pre className="font-mono text-[11px] leading-relaxed text-foreground-subtle whitespace-pre-wrap">
+                <pre className="font-mono text-ui-2xs leading-relaxed text-foreground-subtle whitespace-pre-wrap">
                   {preview.text}
                 </pre>
               ) : null}

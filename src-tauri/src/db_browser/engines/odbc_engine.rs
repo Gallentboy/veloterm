@@ -763,10 +763,6 @@ impl OdbcApi {
                 cancelled = true;
                 break;
             }
-            if rows.len() >= max_rows {
-                truncated = true;
-                break;
-            }
             // SAFETY: stmt 存活。
             let fetch = unsafe { (self.fetch)(stmt) };
             if fetch == SQL_NO_DATA {
@@ -774,6 +770,12 @@ impl OdbcApi {
             }
             if !is_success(fetch) {
                 return Err(self.error_message(SQL_HANDLE_STMT, stmt));
+            }
+            if rows.len() >= max_rows {
+                // 已读满 max_rows 仍多出一行：截断（该行内容不取；恰好
+                // max_rows 行时下一次 SQLFetch 返回 SQL_NO_DATA，不判截断）
+                truncated = true;
+                break;
             }
             let mut values = Vec::with_capacity(count as usize);
             for index in 1..=count as u16 {
@@ -792,10 +794,14 @@ impl OdbcApi {
 
     /// 读一格（SQLGetDataW 分块：超过 1024 UTF-16 单元的值按 SQL_SUCCESS_WITH_INFO
     /// 续块拼接；NULL 按 SQL_NULL_DATA 判定，渲染 "NULL" 与其它引擎一致）。
+    /// 每次调用前清空 chunk：SQL_NO_TOTAL 分支靠扫描首个 0 定长，残留数据
+    /// 会被拼进结果；连续零进展（WITH_INFO 却 0 单元）刹车防死循环。
     fn read_cell(&self, stmt: Hstmt, index: u16) -> Result<String, String> {
         let mut units: Vec<u16> = Vec::new();
         let mut chunk = vec![0u16; 1024];
+        let mut stalled = 0u32;
         loop {
+            chunk.fill(0);
             let mut indicator: isize = 0;
             // SAFETY: stmt 存活，chunk 按 UTF-16 字节长度传容量。
             let ret = unsafe {
@@ -822,6 +828,18 @@ impl OdbcApi {
             } else {
                 ((indicator as usize) / 2).min(chunk.len().saturating_sub(1))
             };
+            if taken == 0 {
+                if ret == SQL_SUCCESS {
+                    break;
+                }
+                stalled += 1;
+                if stalled >= 3 {
+                    // 驱动声称还有数据却连续无进展：停止续读防死循环
+                    break;
+                }
+                continue;
+            }
+            stalled = 0;
             units.extend_from_slice(chunk.get(..taken).unwrap_or(chunk.as_slice()));
             if ret == SQL_SUCCESS {
                 break;
@@ -1028,8 +1046,43 @@ fn odbc_escape_value(value: &str) -> String {
     }
 }
 
-/// 按三态优先级构造连接串：raw 透传（账密非空且串里没写则追加）>
-/// DSN + 账密 > 驱动直连（Driver + Server/Port + 账密）。
+/// 连接串已出现的关键字集合（小写）：按 `;` 分段（`{}` 包裹内的 `;` 不分段），
+/// 取 `=` 前的键名去空白。用于判断 raw 串是否已自带 UID/PWD，避免重复键。
+fn odbc_connection_keys(raw: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut segment = String::new();
+    let mut in_braces = false;
+    let push_segment = |segment: &mut String, keys: &mut Vec<String>| {
+        if let Some((key, _)) = segment.split_once('=') {
+            let key = key.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                keys.push(key);
+            }
+        }
+        segment.clear();
+    };
+    for ch in raw.chars() {
+        match ch {
+            '{' => {
+                in_braces = true;
+                segment.push(ch);
+            }
+            '}' => {
+                in_braces = false;
+                segment.push(ch);
+            }
+            ';' if !in_braces => push_segment(&mut segment, &mut keys),
+            _ => segment.push(ch),
+        }
+    }
+    push_segment(&mut segment, &mut keys);
+    keys
+}
+
+/// 按三态优先级构造连接串：raw 透传（逐键补缺：串里没写 UID 且有用户名
+/// 才补 UID、没写 PWD 且有密码才补 PWD——幂等不重复，raw 里显式写的凭据
+/// 优先）> DSN + 账密 > 驱动直连（Driver + Server/Port + 账密）。
+/// UID / PWD 独立判定：空用户名的密码也照样传（部分驱动/认证模式只需密码）；
 /// 密码为空不写 PWD（DSN 里常已带凭据，空 PWD 反而覆盖掉正确值）。
 pub(crate) fn odbc_connection_string(
     extra: &OdbcExtraOptions,
@@ -1045,15 +1098,23 @@ pub(crate) fn odbc_connection_string(
         if raw.is_empty() {
             return Err("ODBC 连接方式为「自定义连接串」但没有填写连接串".to_string());
         }
+        let keys = odbc_connection_keys(raw);
+        let has_key = |names: &[&str]| keys.iter().any(|key| names.contains(&key.as_str()));
+        let has_uid = has_key(&["uid", "user id", "user"]);
+        let has_pwd = has_key(&["pwd", "password"]);
+        let mut additions: Vec<String> = Vec::new();
+        if !username.is_empty() && !has_uid {
+            additions.push(format!("UID={}", odbc_escape_value(username)));
+        }
+        if !password.is_empty() && !has_pwd {
+            additions.push(format!("PWD={}", odbc_escape_value(password)));
+        }
         let mut out = raw.to_string();
-        // 串里已显式写了凭据就不追加（大小写不敏感探测，防重复键）
-        let lower = out.to_ascii_lowercase();
-        if !username.is_empty() && !lower.contains("uid=") && !lower.contains("user id=") {
-            out.push_str(&format!(
-                ";UID={};PWD={}",
-                odbc_escape_value(username),
-                odbc_escape_value(password)
-            ));
+        if !additions.is_empty() {
+            if !out.ends_with(';') {
+                out.push(';');
+            }
+            out.push_str(&additions.join(";"));
         }
         return Ok(out);
     }
@@ -1079,9 +1140,9 @@ pub(crate) fn odbc_connection_string(
     }
     if !username.is_empty() {
         parts.push(format!("UID={}", odbc_escape_value(username)));
-        if !password.is_empty() {
-            parts.push(format!("PWD={}", odbc_escape_value(password)));
-        }
+    }
+    if !password.is_empty() {
+        parts.push(format!("PWD={}", odbc_escape_value(password)));
     }
     Ok(parts.join(";"))
 }
@@ -1205,6 +1266,9 @@ mod tests {
         // 空密码不写 PWD
         let s = odbc_connection_string(&mk("dsn", "mydb", "", ""), "", 0, "u", "").unwrap();
         assert_eq!(s, "DSN=mydb;UID=u");
+        // 空用户名不丢密码（UID/PWD 独立判定）
+        let s = odbc_connection_string(&mk("dsn", "mydb", "", ""), "", 0, "", "p").unwrap();
+        assert_eq!(s, "DSN=mydb;PWD=p");
         // DSN 缺失报错
         assert!(odbc_connection_string(&mk("dsn", " ", "", ""), "", 0, "u", "p").is_err());
 
@@ -1216,12 +1280,30 @@ mod tests {
         assert!(odbc_connection_string(&mk("driver", "", " ", ""), "h", 1, "u", "p").is_err());
         assert!(odbc_connection_string(&mk("driver", "", "drv", ""), " ", 1, "u", "p").is_err());
 
-        // 自定义串透传 + 凭据追加（串里没写才追加）
+        // 自定义串透传 + 逐键补缺（串里没写哪个键才补哪个）
         let s = odbc_connection_string(&mk("raw", "", "", "Server=x;Database=y"), "", 0, "u", "p")
             .unwrap();
         assert_eq!(s, "Server=x;Database=y;UID=u;PWD=p");
+        // raw 只带 UID：只补 PWD，不重复 UID
         let s = odbc_connection_string(&mk("raw", "", "", "DSN=zz;UID=a"), "", 0, "u", "p").unwrap();
-        assert_eq!(s, "DSN=zz;UID=a");
+        assert_eq!(s, "DSN=zz;UID=a;PWD=p");
+        // raw 只带 PWD：只补 UID，不重复 PWD（raw 中的 PWD 优先）
+        let s = odbc_connection_string(&mk("raw", "", "", "DSN=zz;PWD=secret"), "", 0, "u", "p")
+            .unwrap();
+        assert_eq!(s, "DSN=zz;PWD=secret;UID=u");
+        // raw 两键齐全（含 `User ID`/`Password` 别名与空白）：原样透传
+        let s = odbc_connection_string(
+            &mk("raw", "", "", "DSN=zz;User ID = a;Password=secret"),
+            "",
+            0,
+            "u",
+            "p",
+        )
+        .unwrap();
+        assert_eq!(s, "DSN=zz;User ID = a;Password=secret");
+        // raw 无凭据且空用户名：密码仍追加
+        let s = odbc_connection_string(&mk("raw", "", "", "Server=x"), "", 0, "", "p").unwrap();
+        assert_eq!(s, "Server=x;PWD=p");
         // raw 空串报错
         assert!(odbc_connection_string(&mk("raw", "", "", "  "), "", 0, "u", "p").is_err());
     }

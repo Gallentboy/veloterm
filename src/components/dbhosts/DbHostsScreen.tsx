@@ -260,24 +260,24 @@ export function DbHostsScreen({
                   {record.name}
                   {record.envLevel === 'prod' || record.envLevel === 'staging' ? (
                     <span
-                      className={cn(
-                        'rounded px-1 py-px font-mono text-[9px] font-semibold uppercase',
+                      className={`${cn(
+                        'rounded px-1 py-px font-mono font-semibold uppercase',
                         record.envLevel === 'prod'
                           ? 'bg-destructive/15 text-destructive'
-                          : 'bg-amber-500/15 text-amber-500',
-                      )}
+                          : 'bg-warning/15 text-warning',
+                      )} text-ui-3xs`}
                     >
                       {record.envLevel}
                     </span>
                   ) : null}
                   {record.readonly ? (
-                    <span className="rounded bg-surface px-1 py-px font-mono text-[9px] text-foreground-subtle uppercase">
+                    <span className="rounded bg-surface px-1 py-px font-mono text-ui-3xs text-foreground-subtle uppercase">
                       {t('dbHosts.readonlyBadge')}
                     </span>
                   ) : null}
                   {/* 达梦的兼容模式决定客户端 SQL 方言，列表里值得一眼可见 */}
                   {record.engine === 'dameng' ? (
-                    <span className="rounded bg-surface px-1 py-px font-mono text-[9px] text-foreground-subtle uppercase">
+                    <span className="rounded bg-surface px-1 py-px font-mono text-ui-3xs text-foreground-subtle uppercase">
                       {record.compatibleMode === 'mysql'
                         ? t('dbHosts.compatBadgeMysql')
                         : t('dbHosts.compatBadgeOracle')}
@@ -459,7 +459,7 @@ function DatabasePickerField({
               ref={panelRef}
               role="listbox"
               style={{ position: 'fixed', top: position.top, left: position.left }}
-              className="z-[110] max-h-64 min-w-44 overflow-y-auto rounded-lg border border-border bg-menu p-1 shadow-lg scrollbar-slim"
+              className="z-[80] max-h-64 min-w-44 overflow-y-auto rounded-lg border border-border bg-menu p-1 shadow-lg scrollbar-slim"
             >
               {databases.map((db) => (
                 <button
@@ -963,7 +963,7 @@ function DbConnectionFormDialog({
                   placeholder={'10.0.0.1:6379\n10.0.0.2:6379'}
                   rows={3}
                   spellCheck={false}
-                  className="scrollbar-slim w-full resize-y rounded-md border border-border/60 bg-background px-2 py-1.5 font-mono text-ui-xs text-foreground outline-none placeholder:text-foreground-subtlest focus:border-border"
+                  className="scrollbar-slim w-full resize-y rounded-md border border-border bg-input px-2 py-1.5 font-mono text-ui-xs text-foreground outline-none placeholder:text-foreground-subtlest focus:border-border-hover"
                 />
               </FormField>
             ) : null}
@@ -1094,7 +1094,7 @@ function DbConnectionFormDialog({
                   placeholder="Driver={PostgreSQL Unicode};Server=10.0.0.5;Port=5432;Database=app"
                   rows={2}
                   spellCheck={false}
-                  className="scrollbar-slim w-full resize-y rounded-md border border-border/60 bg-background px-2 py-1.5 font-mono text-ui-xs text-foreground outline-none placeholder:text-foreground-subtlest focus:border-border"
+                  className="scrollbar-slim w-full resize-y rounded-md border border-border bg-input px-2 py-1.5 font-mono text-ui-xs text-foreground outline-none placeholder:text-foreground-subtlest focus:border-border-hover"
                 />
               </FormField>
             )}

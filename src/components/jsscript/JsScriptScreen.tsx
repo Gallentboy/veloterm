@@ -22,6 +22,7 @@ import { setupMonacoEnvironment } from '@/editor/monacoEnvironment';
 import { initMonacoTheme, VELOTERM_MONACO_THEME } from '@/editor/monacoTheme';
 import { attachFindReplaceCommands, handleEditorKeyDownCapture } from '@/editor/findReplace';
 import { cn } from '@/lib/utils';
+import { monacoFontSize } from '@/lib/uiFont';
 import { jsRun, jsRunCancel, type JsConsoleLevel, type JsRunFinish, type JsScriptLanguage } from '@/services/jsScriptService';
 
 /** 草稿持久化键（localStorage；读写失败静默降级为不持久化）。
@@ -546,7 +547,7 @@ export function JsScriptScreen() {
       automaticLayout: true,
       fontFamily: 'var(--font-mono)',
       fontLigatures: true,
-      fontSize: 13,
+      fontSize: monacoFontSize(1),
       lineHeight: 20,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
@@ -703,7 +704,7 @@ export function JsScriptScreen() {
                     {t('jsScript.result')}
                   </span>
                   {formattedResult?.format ? (
-                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold font-mono uppercase text-primary border border-primary/20">
+                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-ui-xs font-bold font-mono uppercase text-primary border border-primary/20">
                       {formattedResult.format}
                     </span>
                   ) : null}
@@ -713,7 +714,7 @@ export function JsScriptScreen() {
                     <button
                       type="button"
                       onClick={() => void handleCopyResult()}
-                      className="flex items-center gap-1 text-[11px] text-foreground-subtle hover:text-foreground transition-colors cursor-pointer"
+                      className="flex items-center gap-1 text-ui-2xs text-foreground-subtle hover:text-foreground transition-colors cursor-pointer"
                     >
                       {copiedResult ? (
                         <Check className="size-3 text-terminal-green" />

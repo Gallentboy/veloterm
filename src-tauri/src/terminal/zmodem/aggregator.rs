@@ -66,7 +66,9 @@ impl ZmodemAggregator {
     /// 前端同步联动集合（空 = 全部解绑）
     pub fn set_group(&self, group_key: &str, session_ids: &[usize]) {
         let mut m = self.membership.lock().expect("membership poisoned");
-        // 先清除旧归属（同一会话可能从 A 组换到 B 组）
+        // 先移除该组的旧成员归属（成员列表收缩/重排时清掉已退出会话，
+        // 否则残留归属会把 group_size 撑大，凑齐判定永远不触发）
+        m.retain(|_, g| g != group_key);
         for sid in session_ids {
             m.insert(*sid, group_key.to_string());
         }
@@ -211,6 +213,19 @@ mod tests {
         assert_eq!(agg.group_of(1).as_deref(), Some("g1"));
         agg.clear_session(1);
         assert!(agg.group_of(1).is_none());
+        assert_eq!(agg.group_size("g1"), 1);
+    }
+
+    #[test]
+    fn set_group_replaces_old_membership() {
+        let agg = ZmodemAggregator::new();
+        agg.set_group("g1", &[1, 2, 3]);
+        agg.set_group("g1", &[2, 3]);
+        assert_eq!(agg.group_size("g1"), 2, "removed session must leave old group");
+        assert!(agg.group_of(1).is_none());
+        // 会话换组：旧组归属必须清除
+        agg.set_group("g2", &[2]);
+        assert_eq!(agg.group_of(2).as_deref(), Some("g2"));
         assert_eq!(agg.group_size("g1"), 1);
     }
 }

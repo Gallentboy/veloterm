@@ -1,6 +1,7 @@
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
 import { useAnchoredPanel } from '@/hooks/useAnchoredPanel';
 import { useDismissOnOutsidePointer } from '@/hooks/useDismissOnOutsidePointer';
 import { cn } from '@/lib/utils';
@@ -11,6 +12,7 @@ export interface DateTimePickerProps {
   onChange: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  /** 附加到触发按钮的样式（如校验失败时的 border-destructive/50）；外框固定 relative */
   className?: string;
 }
 
@@ -43,12 +45,13 @@ export function DateTimePicker({
   disabled = false,
   className,
 }: DateTimePickerProps) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const current = useMemo(() => parseValue(value), [value]);
   const [viewYear, setViewYear] = useState(current.getFullYear());
   const [viewMonth, setViewMonth] = useState(current.getMonth());
 
-  const { anchorRef, panelRef, position } = useAnchoredPanel(open);
+  const { anchorRef, panelRef, position, measure } = useAnchoredPanel(open);
 
   useDismissOnOutsidePointer(open, [anchorRef, panelRef], () => setOpen(false));
 
@@ -81,21 +84,36 @@ export function DateTimePicker({
     ? `${current.getFullYear()}-${pad2(current.getMonth() + 1)}-${pad2(current.getDate())} ${pad2(current.getHours())}:${pad2(current.getMinutes())}`
     : '';
 
+  const weekdayLabels = [
+    t('common.weekdaySun', '日'),
+    t('common.weekdayMon', '一'),
+    t('common.weekdayTue', '二'),
+    t('common.weekdayWed', '三'),
+    t('common.weekdayThu', '四'),
+    t('common.weekdayFri', '五'),
+    t('common.weekdaySat', '六'),
+  ];
+
   return (
-    <div ref={anchorRef} className={cn('relative', className)}>
+    <div ref={anchorRef} className="relative">
       <button
         type="button"
         disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={() => {
           if (!open) {
             setViewYear(current.getFullYear());
             setViewMonth(current.getMonth());
+            // 展开前先按锚点 rect 测位（与 SelectMenu 同口径），position 就绪后弹层才挂载
+            measure();
           }
           setOpen((v) => !v);
         }}
         className={cn(
-          'flex h-8 w-full items-center justify-between gap-2 rounded-md border border-border bg-input px-2.5 font-mono text-ui-xs text-foreground outline-none transition-colors hover:border-border-hover',
+          'flex h-8 w-full items-center justify-between gap-2 rounded-md border border-border bg-input px-2.5 font-mono text-ui-xs text-foreground outline-none transition-colors hover:border-border-hover focus-visible:ring-2 focus-visible:ring-terminal-blue/40',
           disabled && 'cursor-not-allowed opacity-50',
+          className,
         )}
       >
         <span className={displayText ? 'text-foreground' : 'text-foreground-subtlest'}>
@@ -150,13 +168,13 @@ export function DateTimePicker({
               </button>
             </div>
 
-            <div className="mb-1 grid grid-cols-7 text-center text-[10px] text-foreground-subtlest">
-              {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
-                <span key={d}>{d}</span>
+            <div className="mb-1 grid grid-cols-7 text-center text-ui-xs text-foreground-subtlest">
+              {weekdayLabels.map((label) => (
+                <span key={label}>{label}</span>
               ))}
             </div>
 
-            <div className="grid grid-cols-7 gap-0.5 text-center font-mono text-[11px]">
+            <div className="grid grid-cols-7 gap-0.5 text-center font-mono text-ui-2xs">
               {calendarDays.map((day, idx) => {
                 if (day === null) return <span key={`empty-${idx}`} />;
                 const isSelected =
@@ -220,9 +238,9 @@ export function DateTimePicker({
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                className="rounded bg-terminal-blue px-2 py-0.5 text-[11px] font-sans font-medium text-white"
+                className="rounded bg-terminal-blue px-2 py-0.5 text-ui-2xs font-sans font-medium text-white"
               >
-                OK
+                {t('common.ok', '确定')}
               </button>
             </div>
           </div>,

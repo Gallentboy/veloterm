@@ -36,14 +36,16 @@ export async function listRemoteDirectory(
   sessionId: string,
   path: string,
 ): Promise<RemoteFileItem[]> {
-  return invoke<RemoteFileItem[]>('sftp_list_dir', { sessionId, path });
+  return trackSftpOp(sessionId, () =>
+    invoke<RemoteFileItem[]>('sftp_list_dir', { sessionId, path }),
+  );
 }
 
 /**
  * 建立与远程主机的 SFTP 连接句柄
  */
 export async function connectSftp(sessionId: string, hostId: number): Promise<void> {
-  return invoke('sftp_connect', { sessionId, hostId });
+  return trackSftpOp(sessionId, () => invoke<void>('sftp_connect', { sessionId, hostId }));
 }
 
 /**
@@ -51,6 +53,68 @@ export async function connectSftp(sessionId: string, hostId: number): Promise<vo
  */
 export async function closeSftp(sessionId: string): Promise<void> {
   return invoke('sftp_close', { sessionId });
+}
+
+/**
+ * 共享 SFTP 会话跟踪：后端会话以 `String(hostId)` 为键被 SFTP 面板 Tab、
+ * 远程文件选择器、归档编辑器、预览、LiveTail / ServerOps 等复用。
+ * 关闭 Tab 时不得直接关掉其他消费方仍在使用的连接——这里统计每个会话的
+ * 在途操作数，只有完全空闲时才允许关闭（后端 get_or_connect_sftp 会在
+ * 下次调用按数字 hostId 按需重连）。
+ */
+const sessionInFlightCounts = new Map<string, number>();
+/** 关闭请求发出时仍有在途操作：等在途归零后补关（期间若有新操作启动则取消补关） */
+const sessionPendingClose = new Set<string>();
+
+function beginSftpOp(sessionIds: string | readonly string[]): () => void {
+  const ids = typeof sessionIds === 'string' ? [sessionIds] : sessionIds;
+  for (const id of ids) {
+    // 有新操作启动说明该会话仍被使用，取消待关闭
+    sessionPendingClose.delete(id);
+    sessionInFlightCounts.set(id, (sessionInFlightCounts.get(id) ?? 0) + 1);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const id of ids) {
+      const next = (sessionInFlightCounts.get(id) ?? 1) - 1;
+      if (next > 0) {
+        sessionInFlightCounts.set(id, next);
+        continue;
+      }
+      sessionInFlightCounts.delete(id);
+      if (sessionPendingClose.delete(id)) {
+        void closeSftp(id).catch((err) => {
+          console.warn('[SFTP] Failed to close idle backend session:', err);
+        });
+      }
+    }
+  };
+}
+
+async function trackSftpOp<T>(
+  sessionIds: string | readonly string[],
+  run: () => Promise<T>,
+): Promise<T> {
+  const release = beginSftpOp(sessionIds);
+  try {
+    return await run();
+  } finally {
+    release();
+  }
+}
+
+/** 仅在会话无在途操作（无其他持有者）时关闭后端连接；返回是否实际关闭 */
+export async function closeSftpIfUnused(sessionId: string): Promise<boolean> {
+  if ((sessionInFlightCounts.get(sessionId) ?? 0) > 0) {
+    // 仍有操作在途（可能是其他功能使用共享会话）：标记待关闭，等操作全部结束后再关
+    sessionPendingClose.add(sessionId);
+    return false;
+  }
+  sessionPendingClose.delete(sessionId);
+  await closeSftp(sessionId);
+  return true;
 }
 
 /**
@@ -78,15 +142,17 @@ export async function downloadRemoteFile(
     void invoke('sftp_cancel_transfer', { taskId });
   };
 
-  const done = invoke<void>('sftp_download_file', {
-    sessionId,
-    taskId,
-    remotePath,
-    localPath,
-    resumeOffset: resumeOffset > 0 ? resumeOffset : null,
-    speedLimitBps: speedLimitBps > 0 ? speedLimitBps : null,
-    onProgress,
-  });
+  const done = trackSftpOp(sessionId, () =>
+    invoke<void>('sftp_download_file', {
+      sessionId,
+      taskId,
+      remotePath,
+      localPath,
+      resumeOffset: resumeOffset > 0 ? resumeOffset : null,
+      speedLimitBps: speedLimitBps > 0 ? speedLimitBps : null,
+      onProgress,
+    }),
+  );
 
   return { taskId, cancel, done };
 }
@@ -115,15 +181,17 @@ export async function uploadLocalFile(
     void invoke('sftp_cancel_transfer', { taskId });
   };
 
-  const done = invoke<void>('sftp_upload_file', {
-    sessionId,
-    taskId,
-    localPath,
-    remotePath,
-    resumeOffset: resumeOffset > 0 ? resumeOffset : null,
-    speedLimitBps: speedLimitBps > 0 ? speedLimitBps : null,
-    onProgress,
-  });
+  const done = trackSftpOp(sessionId, () =>
+    invoke<void>('sftp_upload_file', {
+      sessionId,
+      taskId,
+      localPath,
+      remotePath,
+      resumeOffset: resumeOffset > 0 ? resumeOffset : null,
+      speedLimitBps: speedLimitBps > 0 ? speedLimitBps : null,
+      onProgress,
+    }),
+  );
 
   return { taskId, cancel, done };
 }
@@ -153,16 +221,18 @@ export async function copyRemoteFile(
     void invoke('sftp_cancel_transfer', { taskId });
   };
 
-  const done = invoke<void>('sftp_copy_file', {
-    taskId,
-    sourceSessionId,
-    sourcePath: sourceRemotePath,
-    targetSessionId,
-    targetPath: targetRemotePath,
-    resumeOffset: resumeOffset > 0 ? resumeOffset : null,
-    speedLimitBps: speedLimitBps > 0 ? speedLimitBps : null,
-    onProgress,
-  });
+  const done = trackSftpOp([sourceSessionId, targetSessionId], () =>
+    invoke<void>('sftp_copy_file', {
+      taskId,
+      sourceSessionId,
+      sourcePath: sourceRemotePath,
+      targetSessionId,
+      targetPath: targetRemotePath,
+      resumeOffset: resumeOffset > 0 ? resumeOffset : null,
+      speedLimitBps: speedLimitBps > 0 ? speedLimitBps : null,
+      onProgress,
+    }),
+  );
 
   return { taskId, cancel, done };
 }
@@ -196,7 +266,7 @@ export async function removeRemoteItem(
   path: string,
   isDir: boolean,
 ): Promise<void> {
-  return invoke<void>('sftp_remove', { sessionId, path, isDir });
+  return trackSftpOp(sessionId, () => invoke<void>('sftp_remove', { sessionId, path, isDir }));
 }
 
 /** 目录递归删除的扫描结果（truncated=true 表示触计数上限，显示「N+」） */
@@ -231,7 +301,9 @@ export interface RemoveTreeOutcome {
  * 由前端决定是否走「极速删除」询问流程
  */
 export async function scanRemoteTree(sessionId: string, path: string): Promise<TreeScanResult> {
-  return invoke<TreeScanResult>('sftp_scan_tree', { sessionId, path });
+  return trackSftpOp(sessionId, () =>
+    invoke<TreeScanResult>('sftp_scan_tree', { sessionId, path }),
+  );
 }
 
 /**
@@ -243,11 +315,13 @@ export async function previewFastRemove(
   path: string,
   nodeCount: number | null,
 ): Promise<FastRemovePreview> {
-  return invoke<FastRemovePreview>('sftp_preview_fast_remove', {
-    sessionId,
-    path,
-    nodeCount,
-  });
+  return trackSftpOp(sessionId, () =>
+    invoke<FastRemovePreview>('sftp_preview_fast_remove', {
+      sessionId,
+      path,
+      nodeCount,
+    }),
+  );
 }
 
 /** Shell 极速删除（sh -c 'rm -rf -- "$1"' 形态；失败自动回退由调用方编排） */
@@ -256,7 +330,9 @@ export async function removeRemoteFast(
   path: string,
   nodeCount: number | null,
 ): Promise<void> {
-  return invoke<void>('sftp_remove_fast', { sessionId, path, nodeCount });
+  return trackSftpOp(sessionId, () =>
+    invoke<void>('sftp_remove_fast', { sessionId, path, nodeCount }),
+  );
 }
 
 /**
@@ -278,13 +354,15 @@ export async function removeRemoteTree(
   const cancel = () => {
     void invoke('sftp_cancel_transfer', { taskId });
   };
-  const done = invoke<RemoveTreeOutcome>('sftp_remove_tree', {
-    sessionId,
-    path,
-    taskId,
-    totalHint,
-    onProgress,
-  }).then(() => undefined);
+  const done = trackSftpOp(sessionId, () =>
+    invoke<RemoveTreeOutcome>('sftp_remove_tree', {
+      sessionId,
+      path,
+      taskId,
+      totalHint,
+      onProgress,
+    }),
+  ).then(() => undefined);
   return { taskId, cancel, done };
 }
 
@@ -292,7 +370,7 @@ export async function removeRemoteTree(
  * 目录大小（远端 du：SFTP 递归 stat 大目录既慢又费流量；返回字节数）
  */
 export async function dirSizeRemote(sessionId: string, path: string): Promise<number> {
-  return invoke<number>('sftp_dir_size', { sessionId, path });
+  return trackSftpOp(sessionId, () => invoke<number>('sftp_dir_size', { sessionId, path }));
 }
 
 /* ── 文件属性（权限 / 属主 / 属组）── */
@@ -315,7 +393,9 @@ export async function chmodRemote(
   recursive: boolean,
   smart: boolean,
 ): Promise<void> {
-  await invoke('sftp_chmod', { sessionId, path, mode, recursive, smart });
+  await trackSftpOp(sessionId, () =>
+    invoke('sftp_chmod', { sessionId, path, mode, recursive, smart }),
+  );
 }
 
 /** 修改属主/属组（名字或数字 id 均可，远端 chown 自行解析；null = 不改） */
@@ -326,19 +406,23 @@ export async function chownRemote(
   group: string | null,
   recursive: boolean,
 ): Promise<void> {
-  await invoke('sftp_chown', { sessionId, path, owner, group, recursive });
+  await trackSftpOp(sessionId, () =>
+    invoke('sftp_chown', { sessionId, path, owner, group, recursive }),
+  );
 }
 
 /** 远端用户/组全量清单（下拉提示；exec 被禁的会话 reject EXEC_DISABLED） */
 export async function listUsersGroupsRemote(
   sessionId: string,
 ): Promise<[RemoteIdName[], RemoteIdName[]]> {
-  return invoke<[RemoteIdName[], RemoteIdName[]]>('sftp_list_users_groups', { sessionId });
+  return trackSftpOp(sessionId, () =>
+    invoke<[RemoteIdName[], RemoteIdName[]]>('sftp_list_users_groups', { sessionId }),
+  );
 }
 
 /** 会话的旁路 exec 通道是否可用（属性等 shell 功能的入口门控） */
 export async function execAvailableRemote(sessionId: string): Promise<boolean> {
-  return invoke<boolean>('sftp_exec_available', { sessionId });
+  return trackSftpOp(sessionId, () => invoke<boolean>('sftp_exec_available', { sessionId }));
 }
 
 

@@ -133,15 +133,15 @@ export function ZkScreen({
   }, []);
 
   const closeTab = (key: number) => {
-    setTabs((current) => {
-      const idx = current.findIndex((tab) => tab.key === key);
-      const next = current.filter((tab) => tab.key !== key);
-      if (key === activeKey) {
-        const neighbor = next[Math.min(idx, next.length - 1)];
-        setActiveKey(neighbor ? neighbor.key : 0);
-      }
-      return next;
-    });
+    const idx = tabs.findIndex((tab) => tab.key === key);
+    if (idx === -1) return;
+    const next = tabs.filter((tab) => tab.key !== key);
+    setTabs(next);
+    // setActiveKey 放在 setTabs 更新器之外（更新器必须保持纯函数，StrictMode 会双调用）
+    if (key === activeKey) {
+      const neighbor = next[Math.min(idx, next.length - 1)];
+      setActiveKey(neighbor ? neighbor.key : 0);
+    }
   };
 
   const commitRename = () => {

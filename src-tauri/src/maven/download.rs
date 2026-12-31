@@ -307,7 +307,10 @@ async fn download_single(
 ) -> std::result::Result<bool, (String, String)> {
     let rel = rel_path(coord);
     let ext = packaging_ext(&coord.packaging);
-    let local = repos.store().path(coord, ext);
+    let local = repos
+        .store()
+        .try_path(coord, ext)
+        .map_err(|e| (rel.clone(), format!("拒绝非法制品坐标 {}: {e}", coord.gav())))?;
     let snapshot = is_snapshot(&coord.version);
     if local.exists() && local.metadata().map(|m| m.len() > 0).unwrap_or(false) {
         if !(snapshot && update) {
@@ -318,8 +321,10 @@ async fn download_single(
     // 检查本地 Maven 仓库 (MavenLocal ~/.m2/repository)：有则直接复制使用，免网络下载
     if !(snapshot && update) {
         if let Some(local_store) = repos.local_repo() {
-            let m2_file = local_store.path(coord, ext);
-            if m2_file.exists() && m2_file.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            if let Ok(m2_file) = local_store.try_path(coord, ext)
+                && m2_file.exists()
+                && m2_file.metadata().map(|m| m.len() > 0).unwrap_or(false)
+            {
                 if m2_file == local {
                     log::downloaded_line(&rel, "已存在(跳过)", "-", "0ms");
                     return Ok(false);

@@ -273,7 +273,11 @@ async fn oracle_live_connect_and_select() {
             .expect("GET_DDL 失败");
         if let Some(r) = rs.next_row().await.expect("DDL 行读取失败") {
             let ddl = format!("{}", r.values().first().unwrap_or(&oracle_async::OracleValue::Null));
-            println!("table DDL ({} bytes): {}…", ddl.len(), &ddl[..ddl.len().min(80)]);
+            println!(
+                "table DDL ({} bytes): {}…",
+                ddl.len(),
+                ddl.chars().take(80).collect::<String>()
+            );
             assert!(ddl.to_uppercase().contains("CREATE"), "DDL 应含 CREATE");
         }
 
@@ -342,7 +346,11 @@ async fn oracle_live_connect_and_select() {
             while let Some(r) = rs.next_row().await.expect("源码行读取失败") {
                 src.push_str(&format!("{}", r.values().first().unwrap_or(&oracle_async::OracleValue::Null)));
             }
-            println!("routine source ({} bytes): {}…", src.len(), &src[..src.len().min(60)]);
+            println!(
+                "routine source ({} bytes): {}…",
+                src.len(),
+                src.chars().take(60).collect::<String>()
+            );
             assert!(src.to_uppercase().contains(&name.to_uppercase()), "源码应含自身名");
             // 中文字符集解码验证：852=ZHS16GBK 库的中文注释不应有 U+FFFD 乱码
             if src.contains('\u{FFFD}') {
@@ -365,7 +373,7 @@ async fn oracle_live_connect_and_select() {
                 // 打印含中文的行样本
                 for line in src2.lines() {
                     if !line.is_ascii() {
-                        println!("中文行样本: {}", &line[..line.len().min(70)]);
+                        println!("中文行样本: {}", line.chars().take(70).collect::<String>());
                         break;
                     }
                 }
@@ -383,7 +391,11 @@ async fn oracle_live_connect_and_select() {
             .expect("序列查询失败");
         if let Some(r) = rs.next_row().await.expect("序列行读取失败") {
             let ddl = format!("{}", r.values().first().unwrap_or(&oracle_async::OracleValue::Null));
-            println!("sequence DDL ({} bytes): {}…", ddl.len(), &ddl[..ddl.len().min(60)]);
+            println!(
+                "sequence DDL ({} bytes): {}…",
+                ddl.len(),
+                ddl.chars().take(60).collect::<String>()
+            );
         }
     }
 }
@@ -396,7 +408,7 @@ async fn oracle_live_connect_and_select() {
 #[ignore = "需要本机 veloterm.db 里有 oracle 连接记录（真机门禁，不入默认套件）"]
 async fn oracle_live_driver_routing() {
     use super::DbEngine;
-    use super::oracle_conn::OracleConn;
+    use super::oracle_conn::OracleDriver;
     use crate::db::DbConnectionRecord;
 
     let db_path = std::env::var("HOME")
@@ -447,13 +459,13 @@ async fn oracle_live_driver_routing() {
         unreachable!("connect_oracle 只产 Oracle 变体");
     };
     let major = oc.version_major();
-    match oc {
-        OracleConn::Legacy(_) => {
+    match &oc.driver {
+        OracleDriver::Legacy(_) => {
             println!("路由：Legacy（自研驱动），server major = {major}");
             // 11.2 真机锚定：< 12 的服务端不允许落官方路径
             assert!(major < 12, "Legacy 路径只允许 <12 的服务端，实际 {major}");
         }
-        OracleConn::Official(_) => {
+        OracleDriver::Official(_) => {
             println!("路由：Official（官方驱动），server major = {major}");
             assert!(major >= 12, "Official 路径要求 12c+，实际 {major}");
         }

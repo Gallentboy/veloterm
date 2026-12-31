@@ -20,10 +20,10 @@
 //!
 //! # DLL 搜索路径与数据文件目录
 //!
-//! DLL 候选顺序（同目录 → 上级 lib/ → 上级）由共享模块 `crate::dll_paths`
-//! 统一生成，三个 DLL 例外形态（goffi / qalc / nmap）同一套约定，依据见其
-//! 文件头。数据目录不随 DLL 进 `lib/`：`nmap-data/` 仍平铺在安装根，故沿用
-//! 「exe 同目录 → exe 上级目录」两候选（与共享模块的 DLL 约定不同）。
+//! DLL 候选顺序（本级 lib/ → 上级 lib/ → 同目录平铺兜底）由共享模块
+//! `crate::dll_paths` 统一生成，三个 DLL 例外形态（goffi / qalc / nmap）同一套
+//! 约定，依据见其文件头。数据目录不随 DLL 进 `lib/`：`nmap-data/` 仍平铺在
+//! 安装根，故走「exe 同目录 → exe 上级目录」两候选（与共享模块的 DLL 约定不同）。
 //!
 //! 数据文件：nmap 在 Windows 下默认找 **exe 同目录**（nmap_fetchfile_sub
 //! 的搜索序），DLL 形态下 `GetModuleFileName(GetModuleHandle(0))` 取到的是
@@ -53,7 +53,8 @@ mod imp {
     /// 进程内首次调用加载一次；错误串缓存避免每次调用重复打日志。
     static NMAP_MAIN: OnceLock<Result<NmapMainFn, String>> = OnceLock::new();
 
-    /// DLL 候选路径（共享约定，见 crate::dll_paths）：同目录 → 上级 lib/ → 上级。
+    /// DLL 候选路径（共享约定，见 crate::dll_paths）：本级 lib/ → 上级 lib/
+    /// → 同目录平铺兜底。
     pub(super) fn dll_candidates_for(exe: Option<&Path>) -> Vec<PathBuf> {
         crate::dll_paths::dll_candidates(exe, "nmapffi.dll")
     }
@@ -173,27 +174,33 @@ mod tests {
     #[cfg(windows)]
     use std::path::Path;
 
-    /// 硬链接短名场景：exe 在 tools\ 子目录 → 候选含上级目录（安装根）
+    /// 硬链接短名场景：exe 在 tools\ 子目录 → 先本级 lib/、再上级 lib/，
+    /// 最后才是 exe 同目录平铺兜底（与共享模块 lib-first 约定一致）
     #[test]
     #[cfg(windows)]
     fn dll_candidates_cover_hardlink_shortname_dir() {
         let exe = Path::new(r"C:\app\tools\nmap.exe");
         let c = dll_candidates_for(Some(exe));
-        assert_eq!(c[0], Path::new(r"C:\app\tools\nmapffi.dll"));
-        assert_eq!(c[1], Path::new(r"C:\app\nmapffi.dll"));
+        assert_eq!(c[0], Path::new(r"C:\app\tools\lib\nmapffi.dll"));
+        assert_eq!(c[1], Path::new(r"C:\app\lib\nmapffi.dll"));
+        assert_eq!(c[2], Path::new(r"C:\app\tools\nmapffi.dll"));
+        assert_eq!(c.len(), 3);
     }
 
-    /// coreutils 本体直跑场景：exe 在安装根 → 首候选即同目录
+    /// coreutils 本体直跑场景：exe 在安装根 → 本级 lib/ 命中且排在平铺之前
     #[test]
     #[cfg(windows)]
     fn dll_candidates_cover_install_root() {
         let exe = Path::new(r"C:\app\coreutils.exe");
         let c = dll_candidates_for(Some(exe));
-        assert_eq!(c[0], Path::new(r"C:\app\nmapffi.dll"));
-        assert_eq!(c.len(), 2);
+        assert_eq!(c[0], Path::new(r"C:\app\lib\nmapffi.dll"));
+        assert_eq!(c[1], Path::new(r"C:\lib\nmapffi.dll"));
+        assert_eq!(c[2], Path::new(r"C:\app\nmapffi.dll"));
+        assert_eq!(c.len(), 3);
     }
 
-    /// 数据目录候选独立于 DLL 候选（nmap-data/ 平铺在安装根，不进 lib/）
+    /// 数据目录候选独立于 DLL 候选（nmap-data/ 平铺在安装根，不进 lib/）：
+    /// exe 同目录 → exe 上级目录（tools\ 短名场景的安装根）
     #[test]
     #[cfg(windows)]
     fn data_dir_candidates_stay_flat_in_install_root() {
@@ -213,6 +220,7 @@ mod tests {
         assert_eq!(c[0], Path::new(r"C:\app\tools\lib\nmapffi.dll"));
         assert_eq!(c[1], Path::new(r"C:\app\lib\nmapffi.dll"));
         assert_eq!(c[2], Path::new(r"C:\app\tools\nmapffi.dll"));
+        assert_eq!(c.len(), 3);
     }
 
     /// 进程路径不可得时不 panic，返回空候选

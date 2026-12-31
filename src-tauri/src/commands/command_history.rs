@@ -35,8 +35,9 @@ fn to_row(entry: capture::CommandHistoryEntry) -> CommandHistoryRow {
 }
 
 /// 按主机过滤 / 只看失败 / 仅本地，时间倒序分页（limit 默认 200，offset 默认 0）
+/// SQLCipher 查询走 spawn_blocking，不阻塞 IPC 线程
 #[tauri::command]
-pub fn command_history_list(
+pub async fn command_history_list(
     host_id: Option<i64>,
     only_failed: Option<bool>,
     local_only: Option<bool>,
@@ -45,24 +46,34 @@ pub fn command_history_list(
 ) -> Result<Vec<CommandHistoryRow>, String> {
     let limit = limit.unwrap_or(200).clamp(1, 1000);
     let offset = offset.unwrap_or(0).max(0);
-    capture::list(
-        &pool()?,
-        host_id,
-        only_failed.unwrap_or(false),
-        local_only.unwrap_or(false),
-        limit,
-        offset,
-    )
-    .map(|entries| entries.into_iter().map(to_row).collect())
+    let pool = pool()?;
+    tokio::task::spawn_blocking(move || {
+        capture::list(
+            &pool,
+            host_id,
+            only_failed.unwrap_or(false),
+            local_only.unwrap_or(false),
+            limit,
+            offset,
+        )
+        .map(|entries| entries.into_iter().map(to_row).collect())
+    })
+    .await
+    .map_err(|e| format!("command_history_list task join error: {e}"))?
 }
 
 /// 清空历史（指定主机只清该主机；仅本地只清本地记录；均不传清全部）。返回删除条数
+/// SQLCipher 删除走 spawn_blocking，不阻塞 IPC 线程
 #[tauri::command]
-pub fn command_history_clear(
+pub async fn command_history_clear(
     host_id: Option<i64>,
     local_only: Option<bool>,
 ) -> Result<usize, String> {
-    capture::clear(&pool()?, host_id, local_only.unwrap_or(false))
+    let pool = pool()?;
+    let local_only = local_only.unwrap_or(false);
+    tokio::task::spawn_blocking(move || capture::clear(&pool, host_id, local_only))
+        .await
+        .map_err(|e| format!("command_history_clear task join error: {e}"))?
 }
 
 /// 读采集开关（剥离永远执行，开关只控制入库）
@@ -71,10 +82,16 @@ pub fn command_history_get_enabled() -> bool {
     capture::enabled()
 }
 
-/// 写采集开关：内存即时生效 + kv 持久化（下次启动回灌）
+/// 写采集开关：先 kv 持久化成功，再切内存态（下次启动回灌）；
+/// 持久化失败不改变内存态，避免内存与磁盘不一致。写库走 spawn_blocking
 #[tauri::command]
-pub fn command_history_set_enabled(enabled: bool) -> Result<(), String> {
-    capture::set_enabled(enabled);
-    capture::persist_enabled(&pool()?, enabled);
-    Ok(())
+pub async fn command_history_set_enabled(enabled: bool) -> Result<(), String> {
+    let pool = pool()?;
+    tokio::task::spawn_blocking(move || {
+        capture::persist_enabled(&pool, enabled)?;
+        capture::set_enabled(enabled);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("command_history_set_enabled task join error: {e}"))?
 }

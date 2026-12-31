@@ -74,6 +74,16 @@ fn emit_finish(
     );
 }
 
+/// 引擎存活标志守卫：spawn_blocking 线程退出（含提前 return / panic）
+/// 自动置 false，宿主据此回退透传，避免终态丢失。
+struct EngineAliveGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for EngineAliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// 下载（sz）批量入口：一次选目录，N 台各自落盘。
 pub async fn start_download_batch(app: AppHandle, hits: Vec<PendingHit>) {
     if hits.is_empty() {
@@ -143,6 +153,7 @@ pub async fn start_download_batch(app: AppHandle, hits: Vec<PendingHit>) {
             );
         }
         let join = tokio::task::spawn_blocking(move || {
+            let _engine_alive_guard = EngineAliveGuard(engine_alive);
             let started = std::time::Instant::now();
             let reader = BridgeReader::new(hit.inbound_rx);
             let mut reader = rzsz::serial::reader::ModemReader::new(reader, 8192);
@@ -207,8 +218,8 @@ pub async fn start_download_batch(app: AppHandle, hits: Vec<PendingHit>) {
                 started.elapsed().as_millis() as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            // 引擎不再读数据：此后到达的字节必须透传（含 shell 提示符）
-            engine_alive.store(false, std::sync::atomic::Ordering::Relaxed);
+            // 引擎不再读数据：guard drop 时置 false（含提前 return），
+            // 此后到达的字节必须透传（含 shell 提示符）
             result
         });
         joins.push((sid, finished, join, done_bytes_out, elapsed_ms_out));
@@ -320,6 +331,7 @@ pub async fn start_upload_batch(app: AppHandle, hits: Vec<PendingHit>) {
             );
         }
         let join = tokio::task::spawn_blocking(move || {
+            let _engine_alive_guard = EngineAliveGuard(engine_alive);
             let started = std::time::Instant::now();
             let reader = BridgeReader::new(hit.inbound_rx);
             let mut reader = rzsz::serial::reader::ModemReader::new(reader, 8192);
@@ -386,7 +398,7 @@ pub async fn start_upload_batch(app: AppHandle, hits: Vec<PendingHit>) {
                 started.elapsed().as_millis() as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            engine_alive.store(false, std::sync::atomic::Ordering::Relaxed);
+            // guard 在函数返回（含提前错误返回）时统一置 engine_alive=false
             finish.map_err(|e| format!("{e:?}"))?;
             Ok(sent)
         });

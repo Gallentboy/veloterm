@@ -5,8 +5,9 @@
  * 纯手写实现（无上游移植）：cron 表达式语法与语义对齐 vixie cron /
  * cronie 的 man 5 crontab——5 字段（minute hour dom month dow）、`*`、`,` 列表、
  * `-` 范围、`/` 步长、JAN-DEC / SUN-SAT 名字（大小写不敏感）、dow 的 0 与 7
- * 都是 Sunday、@宏展开；dom/dow 的 OR 语义按 vixie 规则实现：**两字段都不是
- * `*` 时任一匹配即命中**（`0 0 1 * 1` = 每月 1 号或每周一，经典坑）。
+ * 都是 Sunday、@宏展开；dom/dow 的 OR 语义按 vixie 规则实现：**两字段都不以
+ * `*` 开头时（即都非星号形态，星号步长 `*` /n 也按星号算）任一匹配即命中**
+ * （`0 0 1 * 1` = 每月 1 号或每周一，经典坑）。
  *
  * `parseCronExpr` / `nextCronRuns` 是零依赖纯函数，可脱离 Monaco 独立测试：
  *   node --experimental-strip-types --input-type=module -e '...'（inline 驱动，
@@ -167,7 +168,9 @@ function parseCronField(text: string, fieldIdx: number): CronFieldResult {
     for (let v = lo; v <= hi; v += step) set.add(normalizeDow(v, fieldIdx));
   }
   if (set.size === 0) return { err: `empty field '${text}'` };
-  return { set, restricted: true };
+  // vixie/cronie 对 dom/dow 的 OR 语义判据是字段是否以 `*` 开头：
+  // `*/n` 等星号开头形态仍视为 `*`（不触发 OR），不能只看裸 `*`
+  return { set, restricted: !text.startsWith('*') };
 }
 
 function parseCronDetailed(
@@ -266,8 +269,8 @@ export function parseCronExpr(expr: string): CronParseResult {
  * 本地时区。非法表达式与 @reboot 返回 []；极稀疏表达式（如 2 月 29 日）以
  * 8 年为搜索上限，超窗不足 count 次时返回已找到的部分。
  *
- * dom/dow 采用 vixie OR 语义：两字段都非 `*` 时任一匹配即命中；只有一方
- * 受限时按该方匹配；都是 `*` 时每天命中。
+ * dom/dow 采用 vixie OR 语义：两字段都不以 `*` 开头（受限）时任一匹配即命中；
+ * 只有一方受限时按该方匹配；都以 `*` 开头（星号步长 `*` /n 同星号）时每天命中。
  */
 export function nextCronRuns(expr: string, from: Date, count: number): Date[] {
   if (count <= 0) return [];
@@ -671,7 +674,7 @@ export function ensureCrontabLanguage(monaco: typeof MonacoNs): void {
         const start = raw.indexOf('@');
         const macroTok = trimmed.split(/\s+/)[0]!;
         const end = start + macroTok.length;
-        if (offset < start || offset > end) return null;
+        if (offset < start || offset >= end) return null;
         expr = macroTok;
         macro = true;
         range = {
@@ -683,8 +686,9 @@ export function ensureCrontabLanguage(monaco: typeof MonacoNs): void {
       } else {
         const tokens = tokenizeCronLine(raw);
         if (tokens.length < 5) return null;
+        const first = tokens[0]!;
         const fifth = tokens[4]!;
-        if (offset > fifth.start + fifth.text.length) return null;
+        if (offset < first.start || offset >= fifth.start + fifth.text.length) return null;
         expr = tokens.slice(0, 5).map((t) => t.text).join(' ');
         range = {
           startLineNumber: position.lineNumber,

@@ -313,10 +313,134 @@ pub fn split_by_semicolon(sql: &str) -> Vec<String> {
     parts
 }
 
-/// AST 节点白名单前缀（sqlparser Statement 的 Debug 形如 `Query(Query { .. })`，
-/// 取首个词做节点名；用 Debug 前缀而非 matches! 巨型枚举，是为免受 sqlparser
-/// 版本间变体增删的漂移影响）。
-const READONLY_KIND_PREFIXES: &[&str] = &["Query", "Explain", "Show", "Analyze"];
+/// 词边界判定：sql 是否以 `word` 开头（大小写不敏感，后接词界）。
+fn starts_with_word(sql: &str, word: &str) -> bool {
+    let rest = sql.trim_start();
+    rest.get(..word.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(word))
+        && rest
+            .get(word.len()..)
+            .and_then(|tail| tail.chars().next())
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// 词边界关键字扫描（大小写不敏感；跳过字符串/引号标识符/注释），供降级
+/// 前缀白名单做保守判定。
+fn contains_keyword(sql: &str, keywords: &[&str]) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum St {
+        Code,
+        Single,
+        Double,
+        Back,
+        LineCmt,
+        BlockCmt,
+    }
+    let chars: Vec<char> = sql.chars().collect();
+    let mut st = St::Code;
+    let mut word = String::new();
+    let check = |word: &mut String| -> bool {
+        let matched = !word.is_empty()
+            && keywords
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(word.as_str()));
+        word.clear();
+        matched
+    };
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = *chars.get(i).unwrap_or(&'\0');
+        let next = chars.get(i + 1).copied();
+        match st {
+            St::Code => match c {
+                '\'' => {
+                    if check(&mut word) {
+                        return true;
+                    }
+                    st = St::Single;
+                }
+                '"' => {
+                    if check(&mut word) {
+                        return true;
+                    }
+                    st = St::Double;
+                }
+                '`' => {
+                    if check(&mut word) {
+                        return true;
+                    }
+                    st = St::Back;
+                }
+                '-' if next == Some('-') => {
+                    if check(&mut word) {
+                        return true;
+                    }
+                    st = St::LineCmt;
+                    i += 1;
+                }
+                '#' => {
+                    if check(&mut word) {
+                        return true;
+                    }
+                    st = St::LineCmt;
+                }
+                '/' if next == Some('*') => {
+                    if check(&mut word) {
+                        return true;
+                    }
+                    st = St::BlockCmt;
+                    i += 1;
+                }
+                c if c.is_ascii_alphanumeric() || c == '_' || c == '$' => {
+                    word.push(c.to_ascii_lowercase());
+                }
+                _ => {
+                    if check(&mut word) {
+                        return true;
+                    }
+                }
+            },
+            St::Single => {
+                if c == '\'' {
+                    if next == Some('\'') {
+                        i += 1;
+                    } else {
+                        st = St::Code;
+                    }
+                } else if c == '\\' && next.is_some() {
+                    i += 1;
+                }
+            }
+            St::Double => {
+                if c == '"' {
+                    if next == Some('"') {
+                        i += 1;
+                    } else {
+                        st = St::Code;
+                    }
+                }
+            }
+            St::Back => {
+                if c == '`' {
+                    st = St::Code;
+                }
+            }
+            St::LineCmt => {
+                if c == '\n' {
+                    st = St::Code;
+                }
+            }
+            St::BlockCmt => {
+                if c == '*' && next == Some('/') {
+                    st = St::Code;
+                    i += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    check(&mut word)
+}
 
 /// 纯查询型 PRAGMA（无副作用，即使带括号参数也放行）。只收**不可设置**的
 /// 内省指令——可设置的（cache_size / schema_version / page_size / user_version /
@@ -377,6 +501,13 @@ pub fn statement_is_readonly(engine: &str, stmt: &SplitStatement) -> bool {
     if engine == "redis" {
         return redis_is_readonly(sql);
     }
+    // Oracle 语义（原生 Oracle / OB Oracle，db_query 把 OB Oracle 映射成
+    // "oracle" 方言键）：EXPLAIN 只有 EXPLAIN PLAN（把计划行写入 PLAN_TABLE）
+    // 一种形态，是写操作——只读会话直接拒绝（DESC/DESCRIBE 走 ExplainTable，
+    // 不受影响）
+    if engine == "oracle" && starts_with_word(sql, "EXPLAIN") {
+        return false;
+    }
     if stmt.parsed {
         match Parser::parse_sql(dialect_for_engine(engine), sql) {
             Ok(statements) => {
@@ -389,6 +520,26 @@ pub fn statement_is_readonly(engine: &str, stmt: &SplitStatement) -> bool {
         }
     } else {
         prefix_readonly(sql)
+    }
+}
+
+/// 查询体是否含写形态：SELECT ... INTO（PG 建表 / MySQL 导出文件）与
+/// WITH 内的数据修改 CTE（SetExpr::Insert/Update）。
+fn query_writes(query: &sqlparser::ast::Query) -> bool {
+    set_expr_writes(&query.body)
+}
+
+fn set_expr_writes(body: &sqlparser::ast::SetExpr) -> bool {
+    use sqlparser::ast::SetExpr;
+    match body {
+        SetExpr::Select(select) => select.into.is_some(),
+        SetExpr::Query(query) => query_writes(query),
+        SetExpr::SetOperation { left, right, .. } => {
+            set_expr_writes(left) || set_expr_writes(right)
+        }
+        // 数据修改 CTE（WITH ... INSERT/UPDATE）及嵌套 DML：写
+        SetExpr::Insert(_) | SetExpr::Update(_) => true,
+        _ => false,
     }
 }
 
@@ -412,9 +563,38 @@ fn statement_kind_readonly(stmt: &Statement) -> bool {
         // 其余双态指令：无值 = 查询（PRAGMA foreign_keys），带值 = 写
         return value.is_none();
     }
-    let kind = format!("{stmt:?}");
-    let name = kind.split([' ', '(']).next().unwrap_or("");
-    READONLY_KIND_PREFIXES.iter().any(|p| name.starts_with(p))
+    match stmt {
+        // SELECT / WITH / VALUES 等查询：SELECT INTO 与数据修改 CTE 判写
+        Statement::Query(query) => !query_writes(query),
+        // EXPLAIN：ANALYZE/ANALYSE（含 PG 的 (ANALYZE, …) 选项形态）会真实
+        // 执行被解释语句（DML 会落库），只读会话一律拒绝；普通 EXPLAIN 要求
+        // 被解释语句本身只读（EXPLAIN DELETE 虽不执行，也不该出现在只读模式）
+        Statement::Explain {
+            analyze,
+            options,
+            statement,
+            ..
+        } => {
+            if *analyze {
+                return false;
+            }
+            let option_analyze = options.as_ref().is_some_and(|opts| {
+                opts.iter().any(|opt| {
+                    let name = opt.name.value.to_ascii_uppercase();
+                    name == "ANALYZE" || name == "ANALYSE"
+                })
+            });
+            !option_analyze && statement_kind_readonly(statement)
+        }
+        // DESCRIBE <table> 等元信息语句：只读
+        Statement::ExplainTable { .. } => true,
+        // SHOW 家族（ShowTables / ShowVariables / …）：只读
+        other => {
+            let kind = format!("{other:?}");
+            let name = kind.split([' ', '(']).next().unwrap_or("");
+            name.starts_with("Show")
+        }
+    }
 }
 
 /// Redis 只读命令白名单（会话只读模式的执行前拦截）。
@@ -497,8 +677,24 @@ fn pragma_name(name: &sqlparser::ast::ObjectName) -> String {
 /// 有意不含 PRAGMA：降级路无法区分查询型（PRAGMA table_info(t)）与设置型
 /// （PRAGMA journal_mode=WAL），宁可解析失败时拒绝；SQLite 的 PRAGMA 基本
 /// 都能被 SQLiteDialect 解析，走 AST 主路即可。
+/// 降级路无法解析 AST：EXPLAIN 含 ANALYZE/ANALYSE 会真实执行语句（PG /
+/// MySQL 8），SELECT ... INTO 与 WITH 内的数据修改 CTE 是写操作——均按词
+/// 边界保守拒绝（跳过字符串/注释里的字面量）。
 fn prefix_readonly(sql: &str) -> bool {
     let upper = sql.to_uppercase();
+    if upper.starts_with("EXPLAIN")
+        && contains_keyword(sql, &["analyze", "analyse", "into"])
+    {
+        return false;
+    }
+    if upper.starts_with("SELECT") && contains_keyword(sql, &["into"]) {
+        return false;
+    }
+    if upper.starts_with("WITH")
+        && contains_keyword(sql, &["into", "insert", "update", "delete", "merge"])
+    {
+        return false;
+    }
     ["SELECT", "WITH", "EXPLAIN", "SHOW", "DESC", "DESCRIBE", "TABLE", "VALUES"]
         .iter()
         .any(|p| upper.starts_with(p))
@@ -578,6 +774,86 @@ mod tests {
         assert!(!insert.iter().all(|s| statement_is_readonly("mysql", s)));
         let explain = split_statements("postgres", "EXPLAIN SELECT 1");
         assert!(explain.iter().all(|s| statement_is_readonly("postgres", s)));
+    }
+
+    /// EXPLAIN ANALYZE（真实执行）与 SELECT ... INTO（建表/导出）在只读模式
+    /// 一律拒绝；普通 EXPLAIN SELECT 仍放行
+    #[test]
+    fn readonly_rejects_explain_analyze_and_select_into() {
+        for sql in [
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "EXPLAIN ANALYZE SELECT 1",
+            "EXPLAIN (ANALYZE, BUFFERS) SELECT 1",
+            "EXPLAIN (VERBOSE, ANALYZE) SELECT 1",
+        ] {
+            let stmts = split_statements("postgres", sql);
+            assert!(
+                stmts.iter().all(|s| !statement_is_readonly("postgres", s)),
+                "只读应拒绝：{sql}"
+            );
+        }
+        assert!(
+            split_statements("postgres", "EXPLAIN SELECT 1")
+                .iter()
+                .all(|s| statement_is_readonly("postgres", s))
+        );
+        for sql in [
+            "SELECT * INTO new_tbl FROM t",
+            "WITH x AS (SELECT 1) SELECT * INTO new_tbl FROM x",
+        ] {
+            let stmts = split_statements("postgres", sql);
+            assert!(
+                stmts.iter().all(|s| !statement_is_readonly("postgres", s)),
+                "只读应拒绝：{sql}"
+            );
+        }
+    }
+
+    /// 降级前缀路：EXPLAIN ANALYZE / SELECT INTO / 数据修改 CTE 保守拒绝；
+    /// 字符串/注释里的字面量不误伤
+    #[test]
+    fn readonly_prefix_fallback_conservative() {
+        let fallback = |sql: &str| SplitStatement {
+            sql: sql.to_string(),
+            parsed: false,
+        };
+        assert!(!statement_is_readonly(
+            "postgres",
+            &fallback("EXPLAIN ANALYZE DELETE FROM t")
+        ));
+        assert!(!statement_is_readonly(
+            "postgres",
+            &fallback("EXPLAIN (ANALYZE) SELECT 1")
+        ));
+        assert!(!statement_is_readonly(
+            "postgres",
+            &fallback("EXPLAIN PLAN INTO plan_tbl FOR SELECT 1")
+        ));
+        assert!(!statement_is_readonly(
+            "postgres",
+            &fallback("SELECT 1 INTO OUTFILE '/tmp/x'")
+        ));
+        assert!(!statement_is_readonly(
+            "postgres",
+            &fallback("WITH x AS (DELETE FROM t) SELECT * FROM x")
+        ));
+        assert!(statement_is_readonly(
+            "postgres",
+            &fallback("SELECT * FROM t WHERE note = 'into'")
+        ));
+        assert!(statement_is_readonly(
+            "postgres",
+            &fallback("SELECT 1 /* into analyze */")
+        ));
+        assert!(statement_is_readonly(
+            "postgres",
+            &fallback("EXPLAIN SELECT 1")
+        ));
+        // Oracle 语义的 EXPLAIN PLAN 写 PLAN_TABLE：只读拒绝
+        assert!(!statement_is_readonly(
+            "oracle",
+            &fallback("EXPLAIN PLAN FOR SELECT 1 FROM dual")
+        ));
     }
 
     #[test]

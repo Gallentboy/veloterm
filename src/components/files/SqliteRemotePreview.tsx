@@ -30,60 +30,91 @@ export const SqliteRemotePreview = memo(function SqliteRemotePreview({
 
   const localPathRef = useRef<string | null>(null);
   const handleRef = useRef<TransferHandle | null>(null);
-  const disposedRef = useRef(false);
+  /** 下载运行序号：props 变化/重试/卸载时递增，丢弃过期异步回调 */
+  const runSeqRef = useRef(0);
 
   const startDownload = useCallback(async () => {
+    const runSeq = ++runSeqRef.current;
+    // 重试时清理上一次失败遗留的临时文件
+    const prevTemp = localPathRef.current;
+    if (prevTemp) {
+      localPathRef.current = null;
+      invoke('release_pdf_temp_files', { paths: [prevTemp] }).catch(() => undefined);
+    }
     setDownloading(true);
     setDownloadError(null);
     setDownloadProgress(null);
     setLocalPath(null);
 
-    let temp: string;
-    try {
-      temp = await invoke<string>('pdf_temp_path', { fileName, kind: 'sqlite' });
-      localPathRef.current = temp;
-    } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : String(err));
-      setDownloading(false);
-      return;
-    }
+    // 本地临时路径：文件名带远程路径短哈希，避免同名不同目录互相覆盖
+    const hash = Array.from(remotePath).reduce(
+      (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0),
+      0,
+    );
+    const baseName = fileName || remotePath.split('/').pop() || 'database.db';
 
+    let temp: string;
+    let handle: TransferHandle | null = null;
     try {
-      const handle = await downloadRemoteFile(
-        sessionId,
-        remotePath,
-        temp,
-        (p) => {
-          if (disposedRef.current) return;
-          setDownloadProgress(p);
-        },
-      );
-      handleRef.current = handle;
-      await handle.done;
-      if (disposedRef.current) return;
-      setLocalPath(temp);
-    } catch (err) {
-      if (disposedRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('canceled') || msg.includes('cancelled')) {
+      temp = await invoke<string>('pdf_temp_path', {
+        fileName: `${hash.toString(16)}_${baseName}`,
+        kind: 'sqlite',
+      });
+      if (runSeq !== runSeqRef.current) {
+        void invoke('release_pdf_temp_files', { paths: [temp] }).catch(() => undefined);
         return;
       }
-      setDownloadError(msg);
-    } finally {
-      handleRef.current = null;
-      if (!disposedRef.current) {
-        setDownloading(false);
+      localPathRef.current = temp;
+
+      try {
+        handle = await downloadRemoteFile(
+          sessionId,
+          remotePath,
+          temp,
+          (p) => {
+            if (runSeq !== runSeqRef.current) return;
+            setDownloadProgress(p);
+          },
+        );
+        handleRef.current = handle;
+        if (runSeq !== runSeqRef.current) {
+          handle.cancel();
+          if (handleRef.current === handle) handleRef.current = null;
+          return;
+        }
+        await handle.done;
+        if (runSeq !== runSeqRef.current) return;
+        setLocalPath(temp);
+      } catch (err) {
+        if (runSeq !== runSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('canceled') || msg.includes('cancelled')) {
+          return;
+        }
+        setDownloadError(msg);
+      } finally {
+        if (handleRef.current === handle) {
+          handleRef.current = null;
+        }
+        if (runSeq === runSeqRef.current) {
+          setDownloading(false);
+        }
       }
+    } catch (err) {
+      if (runSeq !== runSeqRef.current) return;
+      setDownloadError(err instanceof Error ? err.message : String(err));
+      setDownloading(false);
     }
   }, [sessionId, remotePath, fileName]);
 
   useEffect(() => {
-    disposedRef.current = false;
     void startDownload();
     return () => {
-      disposedRef.current = true;
+      runSeqRef.current += 1;
       handleRef.current?.cancel();
+      handleRef.current = null;
       const path = localPathRef.current;
+      localPathRef.current = null;
       if (path) {
         invoke('release_pdf_temp_files', { paths: [path] }).catch((e) =>
           console.warn('Failed to release sqlite temp file', e),
@@ -102,10 +133,14 @@ export const SqliteRemotePreview = memo(function SqliteRemotePreview({
         </div>
         <div className="flex flex-col gap-1">
           <span className="text-ui-sm font-medium text-foreground">
-            正在下载 SQLite 数据库文件... {downloadProgress ? `${percent.toFixed(0)}%` : ''}
+            {t('files.sqliteDownloading', '正在下载 SQLite 数据库文件... {{progress}}', {
+              progress: downloadProgress ? `${percent.toFixed(0)}%` : '',
+            })}
           </span>
           <span className="font-mono text-ui-xs text-foreground-subtle">
-            {downloadProgress ? `${downloadProgress.transferred} / ${downloadProgress.total}` : '准备中...'}
+            {downloadProgress
+              ? `${downloadProgress.transferred} / ${downloadProgress.total}`
+              : t('files.preparing', '准备中...')}
           </span>
         </div>
 
@@ -127,7 +162,7 @@ export const SqliteRemotePreview = memo(function SqliteRemotePreview({
     return (
       <div className={cn('flex h-full w-full flex-col items-center justify-center gap-2.5 bg-popover p-6 text-center select-none', className)}>
         <AlertCircle className="size-6 text-warning" />
-        <span className="text-ui-sm font-semibold text-foreground">下载 SQLite 数据库失败</span>
+        <span className="text-ui-sm font-semibold text-foreground">{t('files.sqliteDownloadFailed', '下载 SQLite 数据库失败')}</span>
         <p className="max-w-md font-mono text-ui-xs text-foreground-subtle break-all">{downloadError}</p>
         <Button type="button" size="sm" variant="outline" onClick={() => void startDownload()}>
           <RefreshCw className="size-3 mr-1" />

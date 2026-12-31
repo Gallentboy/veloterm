@@ -47,7 +47,7 @@ impl Default for PsOptions {
 }
 
 fn print_help() {
-    println!(
+    let _ = crate::stdout_write(
         "Usage: ps [options]\n\n\
         Options:\n  \
           -A, -e         Select all processes\n  \
@@ -55,30 +55,45 @@ fn print_help() {
           -f             Do full-format listing\n  \
           aux, -aux      BSD-style process listing\n  \
           -p, --pid <PID>   Filter by process ID (comma-separated or repeated)\n  \
-          -C <name>      Filter by process name or command line (substring)\n  \
+          -C, --command <name>  Filter by process name or command line (substring)\n  \
           --sort <field> Sort by field: [-]cpu, [-]mem, [-]pid\n  \
           -h, --help     Display this help and exit\n  \
-          -V, --version  Output version information and exit"
+          -V, --version  Output version information and exit\n",
     );
 }
 
 fn print_version() {
-    println!("ps (veloterm) 0.1.0");
+    let _ = crate::stdout_line("ps (veloterm) 0.1.0");
 }
 
-fn parse_args(args: &[OsString]) -> Option<PsOptions> {
+fn usage_error(msg: &str) -> i32 {
+    eprintln!("ps: {msg}");
+    eprintln!("Try 'ps --help' for more information.");
+    1
+}
+
+/// 解析返回 `Ok(opts)` 表示正常执行；`Err(code)` 表示帮助/版本（0）或
+/// 用法错误（1）已处理完毕，直接以该退出码返回（不再输出进程列表）。
+fn parse_args(args: &[OsString]) -> Result<PsOptions, i32> {
     let mut opts = PsOptions::default();
     let mut iter = args.iter().map(|s| s.to_string_lossy().into_owned());
+    let mut no_more_flags = false;
 
     while let Some(arg) = iter.next() {
+        if no_more_flags {
+            return Err(usage_error(&format!("unexpected operand '{arg}'")));
+        }
         match arg.as_str() {
+            "--" => {
+                no_more_flags = true;
+            }
             "-h" | "--help" => {
                 print_help();
-                return None;
+                return Err(0);
             }
             "-V" | "--version" => {
                 print_version();
-                return None;
+                return Err(0);
             }
             "-e" | "-A" | "-a" => {
                 // Windows 下已默认展示全部进程
@@ -95,50 +110,61 @@ fn parse_args(args: &[OsString]) -> Option<PsOptions> {
                 opts.sort_descending = true;
             }
             "-p" | "--pid" => match iter.next() {
-                Some(val) => collect_pids(&val, &mut opts),
-                None => eprintln!("ps: option -p requires an argument"),
+                Some(val) => collect_pids(&val, &mut opts)?,
+                None => return Err(usage_error(&format!("option '{arg}' requires an argument"))),
             },
-            "-C" => match iter.next() {
+            "-C" | "--command" => match iter.next() {
                 Some(val) => opts.filter_comm = Some(val.to_lowercase()),
-                None => eprintln!("ps: option -C requires an argument"),
+                None => return Err(usage_error(&format!("option '{arg}' requires an argument"))),
             },
             arg if arg.starts_with("--sort=") => {
                 let val = &arg["--sort=".len()..];
-                parse_sort_spec(val, &mut opts);
+                parse_sort_spec(val, &mut opts)?;
             }
-            "--sort" => {
-                if let Some(val) = iter.next() {
-                    parse_sort_spec(&val, &mut opts);
-                }
-            }
+            "--sort" => match iter.next() {
+                Some(val) => parse_sort_spec(&val, &mut opts)?,
+                None => return Err(usage_error("option '--sort' requires an argument")),
+            },
             // GNU 附值形态：--pid=123 / --command=xxx
-            arg if arg.starts_with("--pid=") => collect_pids(&arg["--pid=".len()..], &mut opts),
+            arg if arg.starts_with("--pid=") => {
+                collect_pids(&arg["--pid=".len()..], &mut opts)?
+            }
             arg if arg.starts_with("--command=") => {
                 opts.filter_comm = Some(arg["--command=".len()..].to_lowercase());
             }
             // GNU 附着短形态：-p1234 / -Cnginx（-p、-C 的分离形态已在上方精确匹配）。
             // 这两臂必须存在：旧版落到 `_ => {}` 被静默吞掉，筛选未生效却直接输出
             // 全量列表，用户表现为「搜了等于没搜」
-            arg if arg.len() > 2 && arg.starts_with("-p") => collect_pids(&arg[2..], &mut opts),
+            arg if arg.len() > 2 && arg.starts_with("-p") => collect_pids(&arg[2..], &mut opts)?,
             arg if arg.len() > 2 && arg.starts_with("-C") => {
                 opts.filter_comm = Some(arg[2..].to_lowercase());
             }
-            _ => {}
+            arg if arg.starts_with('-') => {
+                return Err(usage_error(&format!("unknown option '{arg}'")));
+            }
+            arg => {
+                return Err(usage_error(&format!("unexpected operand '{arg}'")));
+            }
         }
     }
 
-    Some(opts)
+    Ok(opts)
 }
 
-/// 解析逗号分隔的 PID 列表（-p / --pid 的各类形态共用）；非法项打警告不静默，
+/// 解析逗号分隔的 PID 列表（-p / --pid 的各类形态共用）；非法项报错退出 1，
 /// 否则「写了筛选却输出全量列表」会被误认为「搜不到」
-fn collect_pids(spec: &str, opts: &mut PsOptions) {
+fn collect_pids(spec: &str, opts: &mut PsOptions) -> Result<(), i32> {
     for part in spec.split(',') {
         match part.trim().parse::<u32>() {
             Ok(pid) => opts.filter_pids.push(pid),
-            Err(_) => eprintln!("ps: invalid process id: {part}"),
+            Err(_) => {
+                eprintln!("ps: invalid process id: {part}");
+                eprintln!("Try 'ps --help' for more information.");
+                return Err(1);
+            }
         }
     }
+    Ok(())
 }
 
 /// -C 过滤语义：进程名（Windows 下为 exe 文件名，如 WeChat.exe）**或**完整命令行
@@ -149,7 +175,7 @@ fn matches_filter(name: &str, command: &str, filter: &str) -> bool {
     name.to_lowercase().contains(filter) || command.to_lowercase().contains(filter)
 }
 
-fn parse_sort_spec(val: &str, opts: &mut PsOptions) {
+fn parse_sort_spec(val: &str, opts: &mut PsOptions) -> Result<(), i32> {
     let (desc, key) = if let Some(stripped) = val.strip_prefix('-') {
         (true, stripped)
     } else if let Some(stripped) = val.strip_prefix('+') {
@@ -171,8 +197,9 @@ fn parse_sort_spec(val: &str, opts: &mut PsOptions) {
             opts.sort_key = SortKey::Pid;
             opts.sort_descending = desc;
         }
-        _ => {}
+        _ => return Err(usage_error(&format!("unknown sort field '{val}'"))),
     }
+    Ok(())
 }
 
 struct ProcessRow {
@@ -188,16 +215,19 @@ struct ProcessRow {
 }
 
 pub fn run(args: &[OsString]) -> i32 {
-    let Some(opts) = parse_args(args) else {
-        return 0;
+    let opts = match parse_args(args) {
+        Ok(opts) => opts,
+        Err(code) => return code,
     };
 
     let mut sys = System::new();
-    // 首次刷新后微延时并再次刷新，使 sysinfo 能够正确算出 CPU 使用率增量。
+    // 首次刷新后间隔至少 sysinfo::MINIMUM_CPU_UPDATE_INTERVAL 再刷新一次，
+    // 使 sysinfo 能够正确算出 CPU 使用率增量（小于该间隔时增量不可靠，
+    // macOS/Linux 上 CPU% 会失真）。
     // 刷新走 crate 级 helper：默认 `refresh_processes` 不含 cmd，不刷新则
     // p.cmd() 恒为空，COMMAND 列会退化为进程名、-C 无法按参数匹配
     crate::refresh_all_processes(&mut sys);
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     crate::refresh_all_processes(&mut sys);
 
     let total_mem = sys.total_memory();
@@ -269,18 +299,21 @@ pub fn run(args: &[OsString]) -> i32 {
         }
     });
 
-    // 格式化输出
+    // 格式化输出（统一走 stdout helper：下游关闭时静默退出 0，不 panic）
     match opts.format {
         OutputFormat::Aux => {
-            println!(
+            let header = format!(
                 "{:<8} {:>7} {:>6} {:>6} {:>10} {:>10} {:<6} {:>8} COMMAND",
                 "USER", "PID", "%CPU", "%MEM", "VSZ(KB)", "RSS(KB)", "STAT", "TIME"
             );
+            if crate::stdout_line(&header).is_err() {
+                return 0;
+            }
             for r in rows {
                 let time_str = format_time(r.run_time_secs);
                 let vsz_kb = r.vsz_bytes / 1024;
                 let rss_kb = r.mem_bytes / 1024;
-                println!(
+                let line = format!(
                     "{:<8} {:>7} {:>6.1} {:>6.1} {:>10} {:>10} {:<6} {:>8} {}",
                     "-",
                     r.pid,
@@ -292,32 +325,47 @@ pub fn run(args: &[OsString]) -> i32 {
                     time_str,
                     r.command
                 );
+                if crate::stdout_line(&line).is_err() {
+                    return 0;
+                }
             }
         }
         OutputFormat::Full => {
-            println!(
+            let header = format!(
                 "{:<8} {:>7} {:>7} {:>6} {:>8} CMD",
                 "UID", "PID", "PPID", "%CPU", "TIME"
             );
+            if crate::stdout_line(&header).is_err() {
+                return 0;
+            }
             for r in rows {
                 let time_str = format_time(r.run_time_secs);
-                println!(
+                let line = format!(
                     "{:<8} {:>7} {:>7} {:>6.1} {:>8} {}",
                     "-", r.pid, r.ppid, r.cpu_usage, time_str, r.command
                 );
+                if crate::stdout_line(&line).is_err() {
+                    return 0;
+                }
             }
         }
         OutputFormat::Default => {
-            println!(
+            let header = format!(
                 "{:>7} {:>7} {:>6} {:>6} {:>9} {:<8} COMMAND",
                 "PID", "PPID", "%CPU", "%MEM", "RSS(MB)", "STAT"
             );
+            if crate::stdout_line(&header).is_err() {
+                return 0;
+            }
             for r in rows {
                 let rss_mb = r.mem_bytes as f64 / (1024.0 * 1024.0);
-                println!(
+                let line = format!(
                     "{:>7} {:>7} {:>6.1} {:>6.1} {:>9.1} {:<8} {}",
                     r.pid, r.ppid, r.cpu_usage, r.mem_percent, rss_mb, r.status, r.command
                 );
+                if crate::stdout_line(&line).is_err() {
+                    return 0;
+                }
             }
         }
     }
@@ -341,17 +389,29 @@ mod tests {
     use super::*;
     use sysinfo::ProcessStatus;
 
-    fn parse(v: &[&str]) -> Option<PsOptions> {
+    fn parse(v: &[&str]) -> Result<PsOptions, i32> {
         let args: Vec<OsString> = v.iter().map(OsString::from).collect();
         parse_args(&args)
     }
 
     #[test]
     fn help_and_version_short_circuit() {
-        assert!(parse(&["-h"]).is_none());
-        assert!(parse(&["--help"]).is_none());
-        assert!(parse(&["-V"]).is_none());
-        assert!(parse(&["--version"]).is_none());
+        assert_eq!(parse(&["-h"]).unwrap_err(), 0);
+        assert_eq!(parse(&["--help"]).unwrap_err(), 0);
+        assert_eq!(parse(&["-V"]).unwrap_err(), 0);
+        assert_eq!(parse(&["--version"]).unwrap_err(), 0);
+    }
+
+    /// 用法错误（未知选项 / 非法值 / 缺参数）必须报错退出 1，不能静默输出全量列表
+    #[test]
+    fn usage_errors_exit_nonzero() {
+        assert_eq!(parse(&["--veloterm-invalid"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-p", "abc"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-p"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-C"]).unwrap_err(), 1);
+        assert_eq!(parse(&["--sort", "bogus"]).unwrap_err(), 1);
+        assert_eq!(parse(&["--sort"]).unwrap_err(), 1);
+        assert_eq!(parse(&["stray"]).unwrap_err(), 1);
     }
 
     #[test]
@@ -388,6 +448,9 @@ mod tests {
         assert_eq!(opts.filter_comm.as_deref(), Some("nginx"));
         let opts = parse(&["--command=Node"]).unwrap();
         assert_eq!(opts.filter_comm.as_deref(), Some("node"));
+        // 分离形态 --command NAME（文档承诺但旧版只认 --command=）
+        let opts = parse(&["--command", "nginx"]).unwrap();
+        assert_eq!(opts.filter_comm.as_deref(), Some("nginx"));
     }
 
     /// -C 匹配语义：进程名或命令行任一子串命中（忽略大小写）

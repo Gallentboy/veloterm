@@ -195,8 +195,8 @@ export function RecordingPill({
           {active ? (
             <>
               <span className="relative flex size-2.5 items-center justify-center">
-                <span className="absolute inline-flex size-full rounded-full bg-red-500 status-pulse-rose opacity-90" />
-                <span className="relative inline-flex size-2 rounded-full bg-red-500" />
+                <span className="absolute inline-flex size-full rounded-full bg-destructive status-pulse-rose opacity-90" />
+                <span className="relative inline-flex size-2 rounded-full bg-destructive" />
               </span>
               <span>
                 {t('terminal.recording.pillRecording')}
@@ -218,7 +218,7 @@ export function RecordingPill({
               ref={panelRef}
               role="menu"
               style={{ position: 'fixed', top: position.top, left: position.left }}
-              className="z-50 overflow-hidden rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
+              className="z-[80] overflow-hidden rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
             >
               {items.map((item) => (
                 <button

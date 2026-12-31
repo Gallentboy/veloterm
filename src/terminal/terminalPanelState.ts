@@ -7,7 +7,7 @@ import { createSafeUsizeCounter, JS_MAX_SAFE_INTEGER } from '@/utils/safeUsize';
  * - 每个 Tab 对应一个 `TerminalSessionDescriptor`，`id` 为 JS 安全整数范围（`[0, Number.MAX_SAFE_INTEGER]`，对应后端 `usize`）；
  * - 新建 Tab 时按现存会话的 `index` 计算最小未占用正整数（如关掉 2 再新建仍得 2）；
  * - 关闭激活中的 Tab 时自动激活相邻 Tab；
- * - 当最后一个 Tab 被关闭时，自动创建一个新会话保持终端页始终可用；
+ * - 关闭最后一个 Tab 后置为空白状态（不自动补建新会话，留空等待用户按需打开）；
  * - 会话 Tab 元数据同步保存到 `veloterm.db` (`app_kv`)，重启/刷新后恢复多 Tab 结构。
  */
 
@@ -199,6 +199,18 @@ export function readStoredTerminalPanelState(): TerminalPanelState {
 
     const sessions: Record<number, TerminalSessionDescriptor> = {};
     const validSessionIds: number[] = [];
+    // 预留全部合法数值主键：非法/字符串 id 重新生成时不得占用清单后段已存在的数字 id
+    const reservedIds = new Set<number>();
+    for (const rawId of parsed.sessionIds) {
+      if (
+        typeof rawId === 'number' &&
+        Number.isSafeInteger(rawId) &&
+        rawId >= 0 &&
+        rawId <= JS_MAX_SAFE_INTEGER
+      ) {
+        reservedIds.add(rawId);
+      }
+    }
 
     for (const rawId of parsed.sessionIds) {
       const item =
@@ -216,7 +228,8 @@ export function readStoredTerminalPanelState(): TerminalPanelState {
       ) {
         numericId = rawId;
       } else {
-        numericId = generateSessionId(validSessionIds);
+        numericId = generateSessionId([...reservedIds]);
+        reservedIds.add(numericId);
       }
 
       validSessionIds.push(numericId);

@@ -314,7 +314,10 @@ pub async fn db_connect(
 #[tauri::command]
 pub async fn db_disconnect(state: State<'_, DbState>, session_id: String) -> Result<(), String> {
     if let Some(session) = state.remove(&session_id) {
-        // 先打取消信号（可能有正在执行的查询在等待流），再拿执行锁优雅关闭
+        // 先打取消信号（可能有正在执行的查询在等待流；SQLite progress
+        // handler / ODBC 行循环轮询 AtomicBool，也要置位才能中断阻塞任务），
+        // 再拿执行锁优雅关闭
+        session.cancelled.store(true, Ordering::Relaxed);
         session.cancel.notify_waiters();
         let mut engine = session.engine.lock().await;
         engine.close().await;
@@ -528,20 +531,32 @@ fn is_commit_sql(sql: &str) -> bool {
 
 fn is_rollback_sql(sql: &str) -> bool {
     let s = sql.trim_start().to_ascii_uppercase();
-    s == "ROLLBACK"
-        || s.starts_with("ROLLBACK ")
+    if s == "ROLLBACK"
         || s.starts_with("ROLLBACK;")
         || s.starts_with("ROLLBACK\n")
         || s.starts_with("ROLLBACK WORK")
+    {
+        return true;
+    }
+    // ROLLBACK TO [SAVEPOINT] name 只回退到保存点、事务仍在——不能当整体
+    // 回滚清空事务状态（否则显式事务模式下一条语句会误以为不在事务内）
+    s.starts_with("ROLLBACK ") && !s.starts_with("ROLLBACK TO")
 }
 
+/// 事务控制语句 BEGIN / START TRANSACTION。
+/// Oracle/达梦的 PL/SQL 块同样以 BEGIN 开头、但以 END 结尾——不是事务
+/// 语句（误判会把 auto_commit=true 下的 Oracle 自动提交永久关掉），故
+/// 含 END 词的一律不算。
 fn is_begin_sql(sql: &str) -> bool {
-    let s = sql.trim_start().to_ascii_uppercase();
-    s == "BEGIN"
-        || s.starts_with("BEGIN ")
-        || s.starts_with("BEGIN;")
-        || s.starts_with("BEGIN\n")
-        || s.starts_with("START TRANSACTION")
+    let s = sql.trim().trim_end_matches(';').trim().to_ascii_uppercase();
+    if s.starts_with("START TRANSACTION") {
+        return true;
+    }
+    if s != "BEGIN" && !s.starts_with("BEGIN ") {
+        return false;
+    }
+    !s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|word| word == "END")
 }
 
 /// db_query / db_explain 共用的流式执行循环：逐条执行 + Channel 事件 +
@@ -566,6 +581,15 @@ async fn run_statements_streaming(
     });
 
     let mut engine = session.engine.lock().await;
+    // 先给超时遗留的阻塞任务一小段收尾窗口（其取消位此刻仍为 true，
+    // progress handler/行循环才能及时中断），再复位取消标志——否则入口
+    // 清零会让孤儿任务错过取消。最多等 500ms：ODBC SQLFetch 等不可中断
+    // 阻塞不能把下一条语句挂死在入口（后续执行仍有 total_budget 超时兜底）。
+    let _ = tokio::time::timeout(Duration::from_millis(500), engine.wait_blocking_idle()).await;
+    // 取消标志是会话级粘滞位：只在本次执行入口清零——cancel 只中止当前
+    // 查询，不能毒化后续查询；循环内不再清零，避免「检查-清零」间隙丢失
+    // 语句间到达的取消（每轮顶部检查到即停止，下一轮入口再清零）。
+    session.cancelled.store(false, Ordering::Relaxed);
     let mut any_cancelled = false;
     let mut index = 0usize;
 
@@ -574,8 +598,6 @@ async fn run_statements_streaming(
             any_cancelled = true;
             break;
         }
-        // 复位取消信号：上一条语句的正常结束不应吃掉本条的等待
-        session.cancelled.store(false, Ordering::Relaxed);
         if *emit {
             let _ = on_event.send(QueryEvent::StatementStart {
                 index,
@@ -596,6 +618,57 @@ async fn run_statements_streaming(
         }
 
         let stmt_start = Instant::now();
+        let is_commit = is_commit_sql(sql);
+        let is_rollback = is_rollback_sql(sql);
+        let is_begin = is_begin_sql(sql);
+
+        // 显式事务（auto_commit=false）懒开事务：PG/SQLite 的 BEGIN 是 SQL
+        // 语句、连接没有服务端 autocommit 开关（MySQL/达梦/ODBC 由
+        // set_auto_commit 切换；Oracle 走协议级 commit），在首条业务语句前
+        // 补 BEGIN。事务已开（in_transaction，含 auto_commit 下手动 BEGIN）
+        // 或本条本身是事务控制语句时跳过。成功后立刻置位：后续语句即使
+        // 失败（PG 事务进入 aborted 态）事务仍开着，直到用户提交/回滚。
+        if !auto_commit
+            && !is_begin
+            && !is_commit
+            && !is_rollback
+            && !session.in_transaction.load(Ordering::Relaxed)
+            && engine.supports_lazy_transaction()
+        {
+            match tokio::time::timeout(remaining, engine.begin_transaction()).await {
+                Ok(Ok(())) => {
+                    session.in_transaction.store(true, Ordering::Relaxed);
+                }
+                Ok(Err(message)) => {
+                    if *emit {
+                        let _ = on_event.send(QueryEvent::StatementError { index, message });
+                        index += 1;
+                        continue;
+                    }
+                    return Err(message);
+                }
+                Err(_) => {
+                    session.cancelled.store(true, Ordering::Relaxed);
+                    session.cancel.notify_waiters();
+                    if *emit {
+                        let _ = on_event.send(QueryEvent::StatementError {
+                            index,
+                            message: format!(
+                                "执行超时（>{}ms），已中止后续语句",
+                                total_budget.as_millis()
+                            ),
+                        });
+                    } else {
+                        return Err(format!(
+                            "执行计划辅助语句超时（>{}ms）",
+                            total_budget.as_millis()
+                        ));
+                    }
+                    any_cancelled = true;
+                    break;
+                }
+            }
+        }
 
         // 回调闭包须 Send + 'static（Oracle 同步引擎把回调移入 spawn_blocking）：
         // 各自持有 Channel 克隆与原子行计数，不借用外层局部；emit=false 的
@@ -631,19 +704,17 @@ async fn run_statements_streaming(
 
         match tokio::time::timeout(remaining, exec).await {
             Ok(Ok(summary)) => {
-                let is_commit = is_commit_sql(sql);
-                let is_rollback = is_rollback_sql(sql);
-                let is_begin = is_begin_sql(sql);
-
                 if is_commit || is_rollback {
                     session.reset_tx_status();
                 } else if is_begin {
                     session.in_transaction.store(true, Ordering::Relaxed);
-                } else if auto_commit {
+                } else if auto_commit && !session.in_transaction.load(Ordering::Relaxed) {
                     // Oracle 自动提交：DML/DDL 语句成功后（有 affected 或无结果集）
                     // 且 auto_commit=true 时追加协议级 commit。Oracle 默认不自动
                     // 提交（DML 开事务但不 COMMIT），不补的话数据一直挂着——
-                    // 用户看到"执行成功"但其他会话看不到数据
+                    // 用户看到"执行成功"但其他会话看不到数据。
+                    // 注意：auto_commit 模式下用户手动 BEGIN 开启的事务
+                    //（in_transaction=true）走下方事务分支，不逐条清状态。
                     if summary.affected.is_some()
                         && matches!(&*engine, DbEngine::Oracle(_))
                         && let DbEngine::Oracle(conn) = &mut *engine
@@ -656,7 +727,8 @@ async fn run_statements_streaming(
                     }
                     session.reset_tx_status();
                 } else {
-                    // 非自动提交模式：如果执行了数据修改语句（有 affected 统计，或无返回列的 DDL/DML）
+                    // 显式事务模式（或 auto_commit 下手动 BEGIN 的事务）：执行
+                    // 数据修改语句（有 affected 统计，或无返回列的 DDL/DML）即累计
                     let is_modifying = summary.affected.is_some() || summary.columns.is_empty();
                     if is_modifying {
                         session.in_transaction.store(true, Ordering::Relaxed);
@@ -694,6 +766,11 @@ async fn run_statements_streaming(
                 }
             }
             Err(_) => {
+                // 超时：先打取消标志（SQLite progress handler / ODBC 行循环
+                // 据此中断阻塞任务；连接收尾后经槽归还——见 BlockingSlot），
+                // 再上报超时
+                session.cancelled.store(true, Ordering::Relaxed);
+                session.cancel.notify_waiters();
                 if *emit {
                     let _ = on_event.send(QueryEvent::StatementError {
                         index,
@@ -793,7 +870,7 @@ pub async fn db_explain(
 ) -> Result<Vec<explain::ExplainPlan>, String> {
     let session = state.get(&session_id)?;
     let analyze = analyze.unwrap_or(false);
-    let (engine_kind, mode, dialect_key) = {
+    let (engine_kind, mode, dialect_key, readonly) = {
         let meta = session
             .meta
             .read()
@@ -808,17 +885,29 @@ pub async fn db_explain(
             ),
             (other, _) => other.to_string(),
         };
-        (meta.engine.clone(), meta.mode.clone(), key)
+        (meta.engine.clone(), meta.mode.clone(), key, meta.readonly)
     };
     let user_stmts = sqlsplit::split_statements(&dialect_key, &sql);
     if user_stmts.is_empty() {
         return Err("SQL 语句为空".to_string());
     }
+    // Oracle 语义（原生 Oracle / OB Oracle）的计划路径走 PLAN_TABLE 两段式：
+    // EXPLAIN PLAN ... INTO PLAN_TABLE 是写操作，只读会话必须拒绝（其它引擎
+    // 的 EXPLAIN 不落库；analyze 形态另由下方只读语句校验把关）
+    let oracle_semantics =
+        engine_kind == "oracle" || (engine_kind == "oceanbase" && mode.as_deref() == Some("oracle"));
+    if readonly && oracle_semantics {
+        return Err(
+            "只读会话不支持 Oracle 执行计划：EXPLAIN PLAN 会向 PLAN_TABLE 写入计划行，\
+             请使用非只读连接查看执行计划"
+                .to_string(),
+        );
+    }
     // analyze 会真实执行语句（MySQL 8 EXPLAIN ANALYZE / PG ANALYZE）：
     // 只放行白名单判定为只读的语句（DBeaver 靠事后 rollback 防护，我们无
-    // 事务管理，改为事前拒绝 DML）。OB Oracle 走 PLAN_TABLE 两段式、只解析
-    // 不执行，故与原生 Oracle 一样不受此限制（否则会误拦 DML 的执行计划）
-    let plan_only = engine_kind == "oceanbase" && mode.as_deref() == Some("oracle");
+    // 事务管理，改为事前拒绝 DML）。Oracle 语义路径走 PLAN_TABLE 两段式、
+    // 只解析不执行，故不受此限制（否则会误拦 DML 的执行计划）
+    let plan_only = oracle_semantics;
     if analyze
         && !plan_only
         && matches!(engine_kind.as_str(), "mysql" | "oceanbase" | "postgres")

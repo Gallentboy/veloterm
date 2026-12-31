@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 /// 单行上限：bufsize 上限 10MB → base64 约 13.7MB，64MB 兜底防异常流撑爆内存
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
+/// 单个载荷 zlib 解压后上限（字节）：防恶意远端 zlib 炸弹撑爆内存
+pub const MAX_DECOMPRESSED_PAYLOAD: usize = 64 * 1024 * 1024;
 
 /// 行读取错误
 #[derive(Debug, PartialEq, Clone)]
@@ -51,9 +53,17 @@ pub fn decode_payload(content: &str) -> Result<Vec<u8>, String> {
     let compressed = BASE64
         .decode(cleaned)
         .map_err(|e| format!("base64 decode error: {e}"))?;
-    let mut z = flate2::read::ZlibDecoder::new(&compressed[..]);
+    let z = flate2::read::ZlibDecoder::new(&compressed[..]);
     let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut z, &mut out).map_err(|e| format!("zlib error: {e}"))?;
+    // 限制解压输出上限：多读 1 字节判超限，避免无界 read_to_end
+    let mut limited = std::io::Read::take(z, (MAX_DECOMPRESSED_PAYLOAD as u64).saturating_add(1));
+    std::io::Read::read_to_end(&mut limited, &mut out).map_err(|e| format!("zlib error: {e}"))?;
+    if out.len() > MAX_DECOMPRESSED_PAYLOAD {
+        return Err(format!(
+            "zlib payload exceeds {} bytes limit",
+            MAX_DECOMPRESSED_PAYLOAD
+        ));
+    }
     Ok(out)
 }
 

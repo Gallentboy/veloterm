@@ -69,6 +69,14 @@ export const POPULAR_PRESETS: RepoPreset[] = [
   },
 ];
 
+const PRESET_LABEL_KEYS: Record<string, { name: string; desc: string }> = {
+  aliyun: { name: 'maven.presetAliyunName', desc: 'maven.presetAliyunDesc' },
+  tencent: { name: 'maven.presetTencentName', desc: 'maven.presetTencentDesc' },
+  huawei: { name: 'maven.presetHuaweiName', desc: 'maven.presetHuaweiDesc' },
+  '163': { name: 'maven.preset163Name', desc: 'maven.preset163Desc' },
+  central: { name: 'maven.presetCentralName', desc: 'maven.presetCentralDesc' },
+};
+
 interface RepoSpeedAndPresetsModalProps {
   isOpen?: boolean;
   onClose: () => void;
@@ -135,7 +143,7 @@ export function RepoSpeedAndPresetsModal({
       className="w-[780px] max-w-full h-[82vh]"
       footer={
         <div className="flex w-full items-center justify-between">
-          <span className="text-[11px] text-foreground-subtler flex items-center gap-1.5">
+          <span className="text-ui-2xs text-foreground-subtler flex items-center gap-1.5">
             <CheckCircle2 className="size-3.5 text-terminal-green" />
             {t('maven.speedTestTip')}
           </span>
@@ -148,7 +156,7 @@ export function RepoSpeedAndPresetsModal({
       <div className="flex h-full flex-col gap-3 min-h-0">
         {/* 说明与测速动作栏 */}
         <div className="flex shrink-0 items-center justify-between rounded-lg border border-border/60 bg-surface/40 p-2.5">
-          <p className="text-[11px] text-foreground-subtle">
+          <p className="text-ui-2xs text-foreground-subtle">
             {t('maven.speedTestModalDesc')}
           </p>
           <Button
@@ -182,17 +190,21 @@ export function RepoSpeedAndPresetsModal({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-ui-xs text-foreground">
-                        {preset.name}
+                        {PRESET_LABEL_KEYS[preset.id]
+                          ? t(PRESET_LABEL_KEYS[preset.id]!.name, preset.name)
+                          : preset.name}
                       </span>
-                      <span className="rounded bg-surface px-1.5 py-0.2 font-mono text-[10px] text-foreground-subtlest border border-border/40">
+                      <span className="rounded bg-surface px-1.5 py-0.2 font-mono text-ui-xs text-foreground-subtlest border border-border/40">
                         {preset.region}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[11px] text-foreground-subtle">
-                      {preset.desc}
+                    <p className="mt-0.5 text-ui-2xs text-foreground-subtle">
+                      {PRESET_LABEL_KEYS[preset.id]
+                        ? t(PRESET_LABEL_KEYS[preset.id]!.desc, preset.desc)
+                        : preset.desc}
                     </p>
                     <ControlHintTooltip title={preset.url} side="top" align="start" block>
-                      <span className="block mt-1 font-mono text-[10px] text-foreground-subtlest truncate">
+                      <span className="block mt-1 font-mono text-ui-xs text-foreground-subtlest truncate">
                         {preset.url}
                       </span>
                     </ControlHintTooltip>
@@ -206,7 +218,7 @@ export function RepoSpeedAndPresetsModal({
                       ping.ok ? (
                         <div
                           className={cn(
-                            'flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] font-semibold border',
+                            'flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-ui-2xs font-semibold border',
                             ping.latencyMs < 100
                               ? 'bg-terminal-green/15 text-terminal-green border-terminal-green/30'
                               : ping.latencyMs < 300
@@ -227,12 +239,14 @@ export function RepoSpeedAndPresetsModal({
                           <span>{ping.latencyMs} ms</span>
                         </div>
                       ) : (
-                        <span className="rounded bg-destructive/10 px-2 py-0.5 font-mono text-[10px] text-destructive border border-destructive/20 font-medium">
-                          {ping.error || '连接失败'}
+                        <span className="rounded bg-destructive/10 px-2 py-0.5 font-mono text-ui-xs text-destructive border border-destructive/20 font-medium">
+                          {ping.error || t('maven.pingFailed', '连接失败')}
                         </span>
                       )
                     ) : (
-                      <span className="font-mono text-[11px] text-foreground-subtlest">未测速</span>
+                      <span className="font-mono text-ui-2xs text-foreground-subtlest">
+                        {t('maven.notTested', '未测速')}
+                      </span>
                     )}
 
                     {/* 应用按钮 */}
@@ -271,7 +285,7 @@ export function RepoSpeedAndPresetsModal({
                       className="flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-surface/30 px-3 py-2 text-ui-xs"
                     >
                       <ControlHintTooltip title={url} side="top" align="start" block>
-                        <span className="font-mono text-[11px] text-foreground-subtle truncate flex-1">
+                        <span className="font-mono text-ui-2xs text-foreground-subtle truncate flex-1">
                           {url}
                         </span>
                       </ControlHintTooltip>
@@ -282,19 +296,19 @@ export function RepoSpeedAndPresetsModal({
                           ping.ok ? (
                             <span
                               className={cn(
-                                'font-mono text-[11px] font-semibold',
+                                'font-mono text-ui-2xs font-semibold',
                                 ping.latencyMs < 150 ? 'text-terminal-green' : 'text-warning',
                               )}
                             >
                               {ping.latencyMs} ms
                             </span>
                           ) : (
-                            <span className="font-mono text-[10px] text-destructive">
-                              {ping.error || '失败'}
+                            <span className="font-mono text-ui-xs text-destructive">
+                              {ping.error || t('maven.pingFailedShort', '失败')}
                             </span>
                           )
                         ) : (
-                          <span className="font-mono text-[11px] text-foreground-subtlest">-</span>
+                          <span className="font-mono text-ui-2xs text-foreground-subtlest">-</span>
                         )}
                       </div>
                     </div>

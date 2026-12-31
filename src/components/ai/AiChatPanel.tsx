@@ -89,15 +89,15 @@ export function AiChatPanel({ open, width: _width, isResizing = false, isTermina
 `);
       if (result.ok) {
         setInput('');
-        setToolResult(`[已发送命令: ${command}]
+        setToolResult(`${t('ai.chat.toolSentCommand', '[已发送命令: {{command}}]', { command })}
 
-等待输出中…`);
+${t('ai.chat.waitingOutput', '等待输出中…')}`);
         const output = await readTerminalOutput(activeTerminalKey, { waitForMs: 2500 });
-        setToolResult(`[已发送命令: ${command}]
+        setToolResult(`${t('ai.chat.toolSentCommand', '[已发送命令: {{command}}]', { command })}
 
 ${output}`);
       } else {
-        setToolResult(`[发送失败: ${result.error}]`);
+        setToolResult(t('ai.chat.toolSendFailed', '[发送失败: {{error}}]', { error: result.error }));
       }
     } finally {
       setIsToolRunning(null);
@@ -342,7 +342,9 @@ ${output}`);
                 type="button"
                 onClick={() => {
                   setToolResult(null);
-                  setInput(`分析这段终端输出：\n\n\${toolResult.slice(0, 2000)}`);
+                  setInput(
+                    `${t('ai.chat.analyzeToolPrompt', '分析这段终端输出：')}\n\n\${toolResult.slice(0, 2000)}`,
+                  );
                 }}
                 className="text-ui-xs text-foreground-subtle hover:text-foreground"
               >

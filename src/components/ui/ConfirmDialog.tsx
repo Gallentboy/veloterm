@@ -1,9 +1,10 @@
 import { Trash2 } from 'lucide-react';
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { ModalLayerScope, useEscapeLayer } from '@/hooks/useEscapeLayer';
 
 export interface ConfirmDialogProps {
   /** 打开状态；null/关闭时组件不渲染 */
@@ -43,64 +44,59 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, busy, onCancel]);
+  // 与 Modal 共用模态层栈：Esc 只关栈顶弹层；busy 中消费 Esc 但不取消（防重复提交，
+  // 也不让事件落到背景终端快捷键上）
+  useEscapeLayer(open, onCancel, !busy);
 
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
-    <div
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-[1px] p-4 animate-in fade-in duration-150"
-    >
-      <div className="flex w-[380px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150">
-        <h4 className="text-ui-base font-semibold text-foreground select-none">{title}</h4>
-        {description ? (
-          <div className="mt-2 text-ui-sm text-foreground-subtle">{description}</div>
-        ) : null}
-        {detail ? (
-          <p className="mt-2 rounded-md border border-border/60 bg-surface/60 px-2.5 py-1.5 font-mono text-ui-xs text-foreground break-all select-all">
-            {detail}
-          </p>
-        ) : null}
-        <div className="mt-5 flex items-center justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="lg"
-            onClick={onCancel}
-            disabled={busy}
-            className="h-8 px-3 text-ui-base"
-          >
-            {cancelLabel ?? t('common.cancel')}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            size="lg"
-            onClick={onConfirm}
-            disabled={busy}
-            className="h-8 gap-1.5 px-3 text-ui-base"
-          >
-            {busy ? (
-              <Spinner className="size-4" />
-            ) : (
-              <Trash2 className="size-4" />
-            )}
-            <span>{confirmLabel ?? t('common.delete')}</span>
-          </Button>
+    <ModalLayerScope>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 z-[100] flex items-center justify-center bg-black/25 p-4 animate-in fade-in duration-150"
+      >
+        <div className="flex w-[380px] max-w-full flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover p-5 shadow-2xl animate-in zoom-in-95 duration-150">
+          <h4 className="text-ui-base font-semibold text-foreground select-none">{title}</h4>
+          {description ? (
+            <div className="mt-2 text-ui-sm text-foreground-subtle">{description}</div>
+          ) : null}
+          {detail ? (
+            <p className="mt-2 rounded-md border border-border/60 bg-surface/60 px-2.5 py-1.5 font-mono text-ui-xs text-foreground break-all select-all">
+              {detail}
+            </p>
+          ) : null}
+          <div className="mt-5 flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              onClick={onCancel}
+              disabled={busy}
+              className="h-8 px-3 text-ui-base"
+            >
+              {cancelLabel ?? t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="lg"
+              onClick={onConfirm}
+              disabled={busy}
+              className="h-8 gap-1.5 px-3 text-ui-base"
+            >
+              {busy ? (
+                <Spinner className="size-4" />
+              ) : (
+                <Trash2 className="size-4" />
+              )}
+              <span>{confirmLabel ?? t('common.delete')}</span>
+            </Button>
+          </div>
         </div>
       </div>
-    </div>,
+    </ModalLayerScope>,
     document.body,
   );
 }

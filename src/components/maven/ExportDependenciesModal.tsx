@@ -29,7 +29,7 @@ export function ExportDependenciesModal({
   isOpen,
   onClose,
 }: ExportDependenciesModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [format, setFormat] = useState<ExportFormat>('markdown');
   const [copied, setCopied] = useState(false);
 
@@ -44,7 +44,9 @@ export function ExportDependenciesModal({
       case 'gav':
         return exportToGavList(nodes);
     }
-  }, [nodes, format]);
+    // 语言切换时重算预览（exportUtils 内部经 i18n 实例取词）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, format, i18n.language]);
 
   if (!isOpen) return null;
 
@@ -92,10 +94,10 @@ export function ExportDependenciesModal({
   };
 
   const formats: Array<{ key: ExportFormat; label: string; ext: string }> = [
-    { key: 'markdown', label: 'Markdown 表格', ext: '.md' },
-    { key: 'csv', label: 'CSV 合规审计表', ext: '.csv' },
-    { key: 'gradle', label: 'Gradle 依赖块', ext: '.gradle' },
-    { key: 'gav', label: '纯 GAV 坐标清单', ext: '.txt' },
+    { key: 'markdown', label: t('maven.exportFormatMarkdown', 'Markdown 表格'), ext: '.md' },
+    { key: 'csv', label: t('maven.exportFormatCsv', 'CSV 合规审计表'), ext: '.csv' },
+    { key: 'gradle', label: t('maven.exportFormatGradle', 'Gradle 依赖块'), ext: '.gradle' },
+    { key: 'gav', label: t('maven.exportFormatGav', '纯 GAV 坐标清单'), ext: '.txt' },
   ];
 
   return (
@@ -105,7 +107,7 @@ export function ExportDependenciesModal({
       className="w-[780px] max-w-full h-[82vh]"
       footer={
         <div className="flex w-full items-center justify-between">
-          <span className="text-[11px] text-foreground-subtler">
+          <span className="text-ui-2xs text-foreground-subtler">
             {t('maven.exportCountHint', { count: nodes.filter((n) => !n.loser).length })}
           </span>
           <div className="flex items-center gap-2">

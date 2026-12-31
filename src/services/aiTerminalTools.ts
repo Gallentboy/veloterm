@@ -96,22 +96,48 @@ export async function readTerminalOutput(
   if (!entry) {
     return '[没有活跃的终端会话]';
   }
-  const before = entry.term.buffer.active.length;
+  const term = entry.term;
+  // xterm 的 scrollback 长度达上限后 buffer.length 会饱和在 scrollback+rows，
+  // 用旧长度截断会把「新输出」永远判成空。改用 marker 锚定等待前光标行：
+  // marker 随行内容滚动追踪真实行号，输出把缓冲整体顶出时 line=-1 走整段兜底。
+  const marker = typeof term.registerMarker === 'function' ? term.registerMarker(0) : null;
+  const initialMarkerLine = marker?.line ?? -1;
+  const markerLineText =
+    initialMarkerLine >= 0
+      ? term.buffer.active.getLine(initialMarkerLine)?.translateToString(true) ?? ''
+      : '';
   const waitForMs = Math.max(200, Math.min(options.waitForMs ?? 2000, 10000));
   await new Promise((resolve) => setTimeout(resolve, waitForMs));
-  const buffer = entry.term.buffer.active;
-  const total = buffer.length;
-  // 只取增量行；若缓冲被清屏重置（total < before）则全读可见区
-  const start = total >= before ? before : Math.max(0, total - entry.term.rows);
-  const out: string[] = [];
-  for (let i = start; i < total; i++) {
-    const line = buffer.getLine(i);
-    if (line) {
-      out.push(line.translateToString(true));
+  try {
+    const buffer = term.buffer.active;
+    const total = buffer.length;
+    const markerLine = marker?.line ?? -1;
+    // marker 行被滚动淘汰（等待期间输出超过整个 scrollback）→ 缓冲里全是新内容
+    const start = markerLine >= 0 ? markerLine : 0;
+    const lines: string[] = [];
+    for (let i = start; i < total; i += 1) {
+      const line = buffer.getLine(i);
+      if (line) {
+        lines.push(line.translateToString(true));
+      }
     }
+    // 等待前光标行已有内容（如提示符）而输出从同一行续写时，剥掉旧前缀
+    if (markerLine >= 0 && markerLineText && lines.length > 0) {
+      const first = lines[0] ?? '';
+      if (first.startsWith(markerLineText)) {
+        const remainder = first.slice(markerLineText.length);
+        if (remainder) {
+          lines[0] = remainder;
+        } else {
+          lines.shift();
+        }
+      }
+    }
+    const text = lines.join('\n').trimEnd();
+    return text || '[等待期间没有新输出]';
+  } finally {
+    marker?.dispose();
   }
-  const text = out.join('\n').trimEnd();
-  return text || '[等待期间没有新输出]';
 }
 
 /** 供系统提示词注入的当前激活会话描述 */

@@ -15,6 +15,7 @@ export interface CsvPreviewProps {
 export function parseDelimitedText(
   text: string,
   explicitDelimiter?: string,
+  fallbackColumnName?: (index: number) => string,
 ): { headers: string[]; rows: string[][]; delimiter: string } {
   let delimiter = explicitDelimiter;
   if (!delimiter) {
@@ -96,7 +97,11 @@ export function parseDelimitedText(
     return { headers: [], rows: [], delimiter };
   }
 
-  const maxCols = Math.max(...allRows.map((r) => r.length));
+  // 逐行循环求最大列数：大文件下 Math.max(...array) 展开参数会触发调用栈溢出
+  let maxCols = 0;
+  for (const row of allRows) {
+    if (row.length > maxCols) maxCols = row.length;
+  }
   // 规范化每行长度一致，防止表格锯齿
   const normalizedRows = allRows.map((row) => {
     if (row.length < maxCols) {
@@ -105,7 +110,9 @@ export function parseDelimitedText(
     return row;
   });
 
-  const headers = normalizedRows[0].map((h, idx) => h.trim() || `Col ${idx + 1}`);
+  const headers = normalizedRows[0].map(
+    (h, idx) => h.trim() || fallbackColumnName?.(idx + 1) || `Col ${idx + 1}`,
+  );
   const rows = normalizedRows.slice(1);
   return { headers, rows, delimiter };
 }
@@ -123,29 +130,30 @@ export const CsvPreview = memo(function CsvPreview({
   // 1. 解析表格数据
   const { headers, rows } = useMemo(() => {
     const isTsv = fileName ? /\.tsv$/i.test(fileName) : false;
-    return parseDelimitedText(content, isTsv ? '\t' : undefined);
-  }, [content, fileName]);
+    return parseDelimitedText(content, isTsv ? '\t' : undefined, (index) =>
+      t('files.colFallback', '列 {{index}}', { index }),
+    );
+  }, [content, fileName, t]);
 
   // 2. 排序态
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc' | null>(null);
 
-  const toggleSort = useCallback((colIndex: number) => {
-    setSortCol((prevCol) => {
-      if (prevCol !== colIndex) {
+  const toggleSort = useCallback(
+    (colIndex: number) => {
+      if (sortCol !== colIndex) {
+        setSortCol(colIndex);
         setSortOrder('asc');
-        return colIndex;
+        return;
       }
       setSortOrder((prevOrder) => {
         if (prevOrder === 'asc') return 'desc';
-        if (prevOrder === 'desc') {
-          return null;
-        }
+        if (prevOrder === 'desc') return null;
         return 'asc';
       });
-      return colIndex;
-    });
-  }, []);
+    },
+    [sortCol],
+  );
 
   // 3. 过滤/搜索态
   const [filterInput, setFilterInput] = useState('');

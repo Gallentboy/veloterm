@@ -21,6 +21,7 @@ import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { cn } from '@/lib/utils';
+import { monacoFontSize } from '@/lib/uiFont';
 import {
   decompilerGetStatus,
   decompilerOpenJar,
@@ -43,7 +44,7 @@ const MONACO_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
   automaticLayout: true,
   fontFamily: 'var(--font-mono)',
   fontLigatures: true,
-  fontSize: 13,
+  fontSize: monacoFontSize(1),
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   wordWrap: 'on',
@@ -179,7 +180,7 @@ const TreeItem = memo(function TreeItem({
         </div>
 
         {!node.is_dir && node.size > 0 && (
-          <span className="text-[10px] text-foreground-subtlest opacity-0 group-hover:opacity-100 transition-opacity">
+          <span className="text-ui-xs text-foreground-subtlest opacity-0 group-hover:opacity-100 transition-opacity">
             {formatSize(node.size)}
           </span>
         )}
@@ -228,7 +229,9 @@ export const JarPreview = memo(function JarPreview({
 
   // 内存缓存已读取/反编译的内容，避免重复请求
   const contentCacheRef = useRef<Map<string, string>>(new Map());
-  const currentContentRef = useRef<string>('// 正在加载或选择文件...');
+  const currentContentRef = useRef<string>(
+    t('files.decompiler.initialContent', '// 正在加载或选择文件...'),
+  );
   const currentLangRef = useRef<string>('java');
 
   // Monaco 编辑器容器与实例
@@ -389,12 +392,15 @@ export const JarPreview = memo(function JarPreview({
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[decompiler] 读取条目失败:', entryPath, msg);
         setEntryError(msg);
-        applyContentToEditor(`// 读取/反编译失败:\n// ${msg}`, 'plaintext');
+        applyContentToEditor(
+          t('files.decompiler.failedContent', '// 读取/反编译失败:\n// {{error}}', { error: msg }),
+          'plaintext',
+        );
       } finally {
         setContentLoading(false);
       }
     },
-    [applyContentToEditor, filePath],
+    [applyContentToEditor, filePath, t],
   );
 
   useEffect(() => {
@@ -512,7 +518,7 @@ export const JarPreview = memo(function JarPreview({
             )}
           </div>
 
-          <div className="mt-1.5 flex items-center justify-between px-0.5 text-[11px] text-foreground-subtlest">
+          <div className="mt-1.5 flex items-center justify-between px-0.5 text-ui-2xs text-foreground-subtlest">
             <span>
               {meta?.total_classes ?? 0} {t('files.decompiler.classes', { defaultValue: '类' })} / {meta?.total_files ?? 0} {t('files.decompiler.files', { defaultValue: '文件' })}
             </span>
@@ -541,7 +547,7 @@ export const JarPreview = memo(function JarPreview({
           <div className="p-2.5 border-b border-border/50 bg-surface/40 space-y-1.5 text-ui-xs">
             {hasMaven && (
               <div className="flex items-center justify-between gap-1.5 rounded bg-surface/80 p-1.5 border border-border/40">
-                <div className="truncate font-mono text-[11px]">
+                <div className="truncate font-mono text-ui-2xs">
                   <span className="text-foreground-subtle">{meta.group_id}:</span>
                   <span className="font-semibold text-foreground">{meta.artifact_id}</span>
                   {meta.version && <span className="text-terminal-blue font-medium">:{meta.version}</span>}
@@ -563,20 +569,32 @@ export const JarPreview = memo(function JarPreview({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-1 text-[11px] text-foreground-subtle">
+            <div className="grid grid-cols-2 gap-1 text-ui-2xs text-foreground-subtle">
               {meta.build_jdk && (
-                <ControlHintTooltip title={`Build JDK: ${meta.build_jdk}`} side="top" block>
+                <ControlHintTooltip
+                  title={`${t('files.decompiler.jdkVersion', '构建 JDK')}: ${meta.build_jdk}`}
+                  side="top"
+                  block
+                >
                   <div className="truncate">
-                    <span className="text-foreground-subtlest">JDK: </span>
+                    <span className="text-foreground-subtlest">
+                      {t('files.decompiler.jdkVersion', '构建 JDK')}:{' '}
+                    </span>
                     <span className="font-mono text-foreground">{meta.build_jdk}</span>
                   </div>
                 </ControlHintTooltip>
               )}
               {meta.main_class && (
                 <div className="col-span-2 min-w-0">
-                  <ControlHintTooltip title={`Main-Class: ${meta.main_class}`} side="top" block>
+                  <ControlHintTooltip
+                    title={`${t('files.decompiler.mainClass', '主入口')}: ${meta.main_class}`}
+                    side="top"
+                    block
+                  >
                     <div className="truncate">
-                      <span className="text-foreground-subtlest">Main: </span>
+                      <span className="text-foreground-subtlest">
+                        {t('files.decompiler.mainClass', '主入口')}:{' '}
+                      </span>
                       <span className="font-mono text-foreground">{meta.main_class}</span>
                     </div>
                   </ControlHintTooltip>
@@ -622,12 +640,12 @@ export const JarPreview = memo(function JarPreview({
               {selectedNode ? selectedNode.path : t('files.decompiler.noSelection', { defaultValue: '未选择条目' })}
             </span>
             {selectedNode && selectedNode.size > 0 && (
-              <span className="text-foreground-subtlest text-[11px]">
+              <span className="text-foreground-subtlest text-ui-2xs">
                 ({formatSize(selectedNode.size)})
               </span>
             )}
             {contentLoading && (
-              <span className="flex items-center gap-1 text-[11px] text-terminal-blue">
+              <span className="flex items-center gap-1 text-ui-2xs text-terminal-blue">
                 <Spinner className="size-3" />
                 <span>{t('files.decompiler.decompiling', { defaultValue: '反编译中…' })}</span>
               </span>
@@ -638,7 +656,7 @@ export const JarPreview = memo(function JarPreview({
             {decompilerStatus?.jre_version ? (
               <ControlHintTooltip title={decompilerStatus.jre_path || decompilerStatus.jre_version} side="top">
                 <span
-                  className="hidden sm:inline-flex items-center gap-1 rounded bg-surface/70 px-1.5 py-0.5 text-[10px] font-mono text-foreground-subtle border border-border/40 select-none"
+                  className="hidden sm:inline-flex items-center gap-1 rounded bg-surface/70 px-1.5 py-0.5 text-ui-xs font-mono text-foreground-subtle border border-border/40 select-none"
                 >
                   <span>{decompilerStatus.jre_version.split(' ')[0]}</span>
                 </span>
@@ -676,7 +694,7 @@ export const JarPreview = memo(function JarPreview({
             <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/60 backdrop-blur-[1px]">
               <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-ui-xs shadow-md">
                 <Spinner className="size-4 text-terminal-blue" />
-                <span className="font-medium text-foreground">{t('files.decompiler.decompiling', { defaultValue: '正在反编译字节码…' })}</span>
+                <span className="font-medium text-foreground">{t('files.decompiler.decompilingDetail', { defaultValue: '正在反编译字节码…' })}</span>
               </div>
             </div>
           )}
@@ -690,7 +708,7 @@ export const JarPreview = memo(function JarPreview({
               <p className="text-ui-base font-medium text-foreground">
                 {selectedNode?.is_class
                   ? t('files.decompiler.decompileFailed', { defaultValue: '类反编译失败' })
-                  : t('files.decompiler.openFailed', { defaultValue: '读取条目内容失败' })}
+                  : t('files.decompiler.entryReadFailed', { defaultValue: '读取条目内容失败' })}
               </p>
               <div className="max-w-xl rounded-md border border-destructive/20 bg-destructive/5 p-3 text-left font-mono text-ui-xs text-destructive break-all leading-relaxed max-h-48 overflow-y-auto">
                 {entryError}

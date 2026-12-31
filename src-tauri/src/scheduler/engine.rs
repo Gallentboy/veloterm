@@ -56,8 +56,16 @@ impl SchedulerEngine {
     /// 重复调用安全：先清理 active_jobs 里已有的
     pub async fn load_all(&self) -> Result<(), String> {
         let tasks = store::list_tasks(&self.pool)?;
+        // 先移除旧的 Job，避免重载后旧 Job 残留在 scheduler 里继续触发
+        let stale_jobs: Vec<Uuid> = {
+            let mut active = self.active_jobs.lock().await;
+            active.drain().map(|(_, uuid)| uuid).collect()
+        };
+        for uuid in stale_jobs {
+            let _ = self.scheduler.remove(&uuid).await;
+        }
+
         let mut active = self.active_jobs.lock().await;
-        active.clear();
         for task in tasks.iter().filter(|t| t.enabled) {
             if let Err(e) = self.add_job_inner(&mut active, task).await {
                 log::warn!(
@@ -166,7 +174,7 @@ impl SchedulerEngine {
             let app = app.clone();
             let task = task.clone();
             Box::pin(async move {
-                run_task(&task, &pool, &app).await;
+                run_task(&task, &pool, &app, &[]).await;
             })
         })
         .map_err(|e| format!("cron 表达式「{cron}」无效：{e}"))?;
@@ -194,15 +202,18 @@ impl SchedulerEngine {
         let pool = self.pool.clone();
         let app = self.app.clone();
         tokio::spawn(async move {
-            run_task(&task, &pool, &app).await;
+            run_task(&task, &pool, &app, &[]).await;
         });
         Ok(())
     }
 }
 
+/// 任务链最大联动深度（环检测之外的纵深保护）
+const MAX_CHAIN_DEPTH: usize = 32;
+
 /// 执行一个任务（pub(crate) 供 spawn_run_at_tasks 调用）
 pub(crate) async fn run_task_internal(task: &ScheduledTask, pool: &DbPool, app: &AppHandle) {
-    run_task(task, pool, app).await;
+    run_task(task, pool, app, &[]).await;
 }
 
 /// 执行一个任务并记录结果 + 推送事件 + D1 通知 + D2 重试 + D4 一次性自动停用 + 单实例互斥控制 + 任务链式联动
@@ -210,10 +221,13 @@ fn run_task(
     task: &ScheduledTask,
     pool: &DbPool,
     app: &AppHandle,
+    chain: &[String],
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     let task = task.clone();
     let pool = pool.clone();
     let app = app.clone();
+    // 已执行过的上游任务链（用于跨任务环检测 A→B→A）
+    let chain: Vec<String> = chain.to_vec();
 
     Box::pin(async move {
         let policy = task.concurrency_policy.as_deref().unwrap_or("allow");
@@ -309,10 +323,15 @@ fn run_task(
         };
 
         if let Some(next_id) = next_task_id {
-            if next_id == task.id {
+            if next_id == task.id
+                || chain.iter().any(|id| id == next_id)
+                || chain.len() >= MAX_CHAIN_DEPTH
+            {
                 log::warn!(
-                    "[scheduler] 任务「{}」链式联动指向自身，已忽略以避免无限循环",
-                    task.name
+                    "[scheduler] 任务「{}」链式联动的下游任务 {} 命中环检测/深度上限（已执行链路 {} 个任务），已忽略",
+                    task.name,
+                    next_id,
+                    chain.len()
                 );
             } else {
                 match store::get_task(&pool, next_id) {
@@ -355,8 +374,10 @@ fn run_task(
 
                         let pool_clone = pool.clone();
                         let app_clone = app.clone();
+                        let mut next_chain = chain.clone();
+                        next_chain.push(task.id.clone());
                         tokio::spawn(async move {
-                            run_task(&downstream_task, &pool_clone, &app_clone).await;
+                            run_task(&downstream_task, &pool_clone, &app_clone, &next_chain).await;
                         });
                     }
                     Err(e) => {

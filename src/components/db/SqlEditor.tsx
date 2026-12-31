@@ -14,7 +14,14 @@
  */
 
 import * as monaco from 'monaco-editor';
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 
@@ -28,6 +35,7 @@ import { readClipboardText, writeClipboardText } from '@/lib/clipboard';
 import { useDismissOnOutsidePointer } from '@/hooks/useDismissOnOutsidePointer';
 import { attachFindReplaceCommands, handleEditorKeyDownCapture } from '@/editor/findReplace';
 import { cn } from '@/lib/utils';
+import { monacoFontSize } from '@/lib/uiFont';
 
 // 模块级幂等注册（伞入口内部各 ensure 亦幂等）
 let languagesRegistered = false;
@@ -87,6 +95,9 @@ export function SqlEditor({
   explainRef.current = onExplain;
   const completionsSidRef = useRef(completionsSessionId);
   completionsSidRef.current = completionsSessionId;
+  /** 翻译函数经 ref 取最新（补全 provider 仅建一次，切语言仍要用最新 t） */
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // 格式化双路（sqlFormat.ts，后端 sqlformat 主路 + PL/SQL 块前端回落）：
   // 选中非空格式化选中，否则整篇；executeEdits 走 undo 栈可撤销。
@@ -119,6 +130,19 @@ export function SqlEditor({
   );
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismissOnOutsidePointer(menu !== null, menuRef, () => setMenu(null));
+
+  // 右键菜单视口夹取（与 DbSessionView 树菜单同口径：右/下越界回拉，最小间距 8px）
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const el = menuRef.current;
+    if (!el) return;
+    const gap = 8;
+    const left = Math.max(gap, Math.min(menu.x, window.innerWidth - gap - el.offsetWidth));
+    const top = Math.max(gap, Math.min(menu.y, window.innerHeight - gap - el.offsetHeight));
+    if (left !== menu.x || top !== menu.y) {
+      setMenu((cur) => (cur ? { ...cur, x: left, y: top } : cur));
+    }
+  }, [menu]);
 
   const openContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -185,7 +209,7 @@ export function SqlEditor({
             suggestions: REDIS_COMMAND_SUGGESTIONS.map((cmd, i) => ({
               label: cmd.label,
               kind: monaco.languages.CompletionItemKind.Function,
-              detail: cmd.detail,
+              detail: tRef.current(cmd.detail, cmd.detail),
               insertText: cmd.insertText,
               range,
               // sortText：命令名前缀排在参数骨架之前，稳定顺序
@@ -251,7 +275,7 @@ export function SqlEditor({
       automaticLayout: true,
       fontFamily: 'var(--font-mono)',
       fontLigatures: true,
-      fontSize: 13,
+      fontSize: monacoFontSize(1),
       lineHeight: 20,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,

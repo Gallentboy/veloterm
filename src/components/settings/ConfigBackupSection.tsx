@@ -226,7 +226,7 @@ export const ConfigBackupSection = memo(function ConfigBackupSection() {
                       {t('backup.previewTotal', { count: previewSummary.totalRecords })} (
                       {new Date(previewSummary.createdAt * 1000).toLocaleString()})
                     </div>
-                    <div className="grid grid-cols-2 gap-1 font-mono text-[11px] text-foreground-subtle">
+                    <div className="grid grid-cols-2 gap-1 font-mono text-ui-2xs text-foreground-subtle">
                       {Object.entries(previewSummary.tableCounts).map(([tbl, cnt]) => (
                         <div key={tbl} className="flex justify-between pr-2">
                           <span className="truncate">{tbl}</span>

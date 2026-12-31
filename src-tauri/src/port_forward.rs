@@ -49,6 +49,10 @@ pub const FORWARD_STATE_EVENT: &str = "port-forward-state";
 const RECONNECT_DELAY_SECS: u64 = 5;
 /// 连接建立超时
 const CONNECT_TIMEOUT_SECS: u64 = 20;
+/// 单条 Local/Dynamic 规则的最大并发入站连接数（防连接风暴耗尽 fd/任务）
+const MAX_LISTENER_CONNECTIONS: usize = 128;
+/// SOCKS5 握手总限时（秒）：防慢握手长期占用任务/fd
+const SOCKS5_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 
 // ───────────────────────────── 模型 ─────────────────────────────
 
@@ -353,6 +357,9 @@ impl PortForwardManager {
             return;
         }
         if let Some(runtime) = hosts.get(&host_id) {
+            // 新增/删除规则同步到运行态表：supervisor 处理 Apply 前先把
+            // 新规则条目补上（或补/剪在 supervisor 内做，双保险）
+            sync_rule_states(&runtime.states, &rules);
             let _ = runtime.control.send(Control::Apply(rules));
             return;
         }
@@ -424,6 +431,34 @@ impl PortForwardManager {
     }
 }
 
+/// 新规则的空运行态条目
+fn blank_rule_runtime(rule_id: i64, enabled: bool) -> RuleRuntime {
+    RuleRuntime {
+        rule_id,
+        status: if enabled {
+            RuleStatus::Starting
+        } else {
+            RuleStatus::Stopped
+        },
+        last_error: None,
+        effective_port: None,
+        active_connections: 0,
+        bytes_in: 0,
+        bytes_out: 0,
+    }
+}
+
+/// 按最新规则集收敛运行态表：剪掉已删除规则、补齐新规则条目（保留已有
+/// 规则的运行态与流量统计）。
+fn sync_rule_states(states: &Mutex<HashMap<i64, RuleRuntime>>, rules: &[PortForwardRule]) {
+    let mut map = states.lock().unwrap();
+    map.retain(|id, _| rules.iter().any(|r| r.id == *id));
+    for rule in rules {
+        map.entry(rule.id)
+            .or_insert_with(|| blank_rule_runtime(rule.id, rule.enabled));
+    }
+}
+
 /// 广播某主机全部规则状态
 fn emit_state(app: &AppHandle, host_id: i64, states: &Mutex<HashMap<i64, RuleRuntime>>) {
     let rules: Vec<RuleRuntime> = states.lock().unwrap().values().cloned().collect();
@@ -442,13 +477,15 @@ fn set_rule_state(
     status: RuleStatus,
     error: Option<String>,
 ) {
-    states.lock().unwrap().entry(rule_id).and_modify(|rt| {
-        rt.status = status;
-        rt.last_error = error;
-        if status != RuleStatus::Active {
-            rt.effective_port = None;
-        }
-    });
+    let mut map = states.lock().unwrap();
+    let rt = map
+        .entry(rule_id)
+        .or_insert_with(|| blank_rule_runtime(rule_id, false));
+    rt.status = status;
+    rt.last_error = error;
+    if status != RuleStatus::Active {
+        rt.effective_port = None;
+    }
 }
 
 /// 一条规则的运行任务句柄（停用/删除时终止）
@@ -523,6 +560,7 @@ async fn run_host_supervisor(
                             Some(Control::Apply(next)) => {
                                 stop_all_rules(&handle, &states, &mut rule_tasks, &rules).await;
                                 rules = next;
+                                sync_rule_states(&states, &rules);
                                 if !rules.iter().any(|r| r.enabled) {
                                     let _ = handle
                                         .disconnect(russh::Disconnect::ByApplication, "port forward stopped", "en")
@@ -577,6 +615,7 @@ async fn run_host_supervisor(
                     Some(Control::Shutdown) | None => break 'outer,
                     Some(Control::Apply(next)) => {
                         rules = next;
+                        sync_rule_states(&states, &rules);
                         if !rules.iter().any(|r| r.enabled) {
                             break 'outer;
                         }
@@ -614,12 +653,14 @@ async fn start_enabled_rules(
                     .await
                 {
                     Ok(assigned) => {
-                        states.lock().unwrap().entry(rule.id).and_modify(|rt| {
-                            rt.status = RuleStatus::Active;
-                            rt.last_error = None;
-                            // bind_port=0 时服务器分配端口
-                            rt.effective_port = Some(assigned as u16);
-                        });
+                        let mut map = states.lock().unwrap();
+                        let rt = map
+                            .entry(rule.id)
+                            .or_insert_with(|| blank_rule_runtime(rule.id, true));
+                        rt.status = RuleStatus::Active;
+                        rt.last_error = None;
+                        // bind_port=0 时服务器分配端口
+                        rt.effective_port = Some(assigned as u16);
                     }
                     Err(error) => {
                         set_rule_state(
@@ -705,24 +746,34 @@ async fn run_listener_rule(
             return;
         }
     };
-    states.lock().unwrap().entry(rule.id).and_modify(|rt| {
+    {
+        let mut map = states.lock().unwrap();
+        let rt = map
+            .entry(rule.id)
+            .or_insert_with(|| blank_rule_runtime(rule.id, true));
         rt.status = RuleStatus::Active;
         rt.last_error = None;
         rt.effective_port = Some(rule.bind_port);
-    });
+    }
 
+    // 并发连接上限：达到上限后直接丢弃新连接（背压），不无限起任务/fd
+    let permits = Arc::new(tokio::sync::Semaphore::new(MAX_LISTENER_CONNECTIONS));
     let mut conns = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = &mut stop => break,
             accepted = listener.accept() => {
                 let Ok((socket, _peer)) = accepted else { break };
-                let handle = Arc::clone(&handle);
-                let rule = rule.clone();
-                let states = Arc::clone(&states);
-                conns.spawn(async move {
-                    handle_listener_connection(rule, handle, socket, states).await;
-                });
+                if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
+                    let handle = Arc::clone(&handle);
+                    let rule = rule.clone();
+                    let states = Arc::clone(&states);
+                    conns.spawn(async move {
+                        let _permit = permit;
+                        handle_listener_connection(rule, handle, socket, states).await;
+                    });
+                }
+                // 未取得 permit：socket 在本分支结束自动 drop 关闭
             }
             _ = conns.join_next(), if !conns.is_empty() => {}
         }
@@ -738,9 +789,10 @@ struct ConnStatsGuard {
 
 impl ConnStatsGuard {
     fn enter(states: &Arc<Mutex<HashMap<i64, RuleRuntime>>>, rule_id: i64) -> Self {
-        if let Ok(mut map) = states.lock()
-            && let Some(rt) = map.get_mut(&rule_id)
-        {
+        if let Ok(mut map) = states.lock() {
+            let rt = map
+                .entry(rule_id)
+                .or_insert_with(|| blank_rule_runtime(rule_id, true));
             rt.active_connections = rt.active_connections.saturating_add(1);
         }
         Self {
@@ -780,9 +832,15 @@ async fn handle_listener_connection(
         PortForwardKind::Local => (rule.target_host.clone(), rule.target_port),
         PortForwardKind::Dynamic => {
             // fast-socks5 服务端握手：无认证协商 + 读 CONNECT 命令 + 回成功后
-            // 归还原始 socket（库只做协议，转发由本函数接管）
-            match socks5_accept(&mut socket).await {
-                Ok(Some(target)) => target,
+            // 归还原始 socket（库只做协议，转发由本函数接管）；握手严格限时，
+            // 防恶意/慢客户端长期占用 fd 与任务
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(SOCKS5_HANDSHAKE_TIMEOUT_SECS),
+                socks5_accept(&mut socket),
+            )
+            .await
+            {
+                Ok(Ok(Some(target))) => target,
                 _ => return,
             }
         }

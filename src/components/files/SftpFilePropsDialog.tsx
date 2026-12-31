@@ -251,6 +251,17 @@ export function SftpFilePropsDialog(props: SftpFilePropsDialogProps) {
     [mode, owner, group, initialMode, initialOwner, initialGroup],
   );
 
+  // Escape 关闭（与遮罩点击同置：符号链接只读或未修改时才允许直接关闭）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (editingDisabled || dirty) return;
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingDisabled, dirty, onClose]);
+
   const applyMode = useCallback(
     (updater: (prev: number) => number) => {
       setMode((prev) => {
@@ -523,7 +534,7 @@ export function SftpFilePropsDialog(props: SftpFilePropsDialogProps) {
                       onClick={() => applyMode(() => preset)}
                       className={cn(
                         'font-mono',
-                        mode === preset && 'border-primary/60 text-primary',
+                        mode === preset && 'bg-selected border-border-hover text-foreground',
                         preset === 0o777 && 'hover:border-destructive/60 hover:text-destructive',
                       )}
                     >

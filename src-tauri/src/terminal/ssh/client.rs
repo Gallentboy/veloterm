@@ -197,21 +197,26 @@ impl fmt::Debug for Connection {
     }
 }
 
+/// 非终端建连（SFTP / 端口转发等无终端 UI 调用方）：采用无头语义——
+/// 未知主机公钥按 host_key_verification 内联代答（决策表同终端路径）、
+/// 认证失败快速失败；不再向无人消费的事件通道发 HostKeyUnknown（此前
+/// `_rx` 无人读取会让建连永久挂死）。终端会话走 RemoteClient 独立流程。
 pub async fn connect_ssh_chain(
     session_id: usize,
     chain: Vec<TargetSSHOptions>,
     known_hosts: KnownHosts,
 ) -> Result<Connection, ConnectionError> {
-    connect_ssh_chain_inner(session_id, chain, known_hosts, false).await
+    connect_ssh_chain_inner(session_id, chain, known_hosts, true).await
 }
 
-/// 无头建连（批量执行等无终端 UI 的调用方）：与 [`connect_ssh_chain`]
-/// 同构，但两个交互点改为内联决策——①未知主机公钥不再发 HostKeyUnknown
-/// 等终端代答（那边无人消费会挂到超时），按 host_key_verification 内联
-/// 代答（Ignore/AutoAccept/Prompt→信任、AutoReject→拒绝，决策表与终端
-/// 路径 ssh/mod.rs 的 HostKeyUnknown 分支完全一致，不落库 trust 同终端
-/// 行为）；②认证失败（密码错/过期）不进 ask_in_terminal 的 180s 问答轮，
-/// 直接以认证错误返回。跳板链逐跳生效（wait_for_connection 逐跳调用）。
+/// 无头建连显式入口（批量执行等无终端 UI 的调用方）：语义与
+/// [`connect_ssh_chain`] 一致——两个交互点均内联决策：①未知主机公钥不再
+/// 发 HostKeyUnknown 等终端代答（无人消费会挂到超时），按
+/// host_key_verification 内联代答（Ignore/AutoAccept/Prompt→信任、
+/// AutoReject→拒绝，决策表与终端路径 ssh/mod.rs 的 HostKeyUnknown 分支
+/// 完全一致，不落库 trust 同终端行为）；②认证失败（密码错/过期）不进
+/// ask_in_terminal 的 180s 问答轮，直接以认证错误返回。跳板链逐跳生效
+/// （wait_for_connection 逐跳调用）。
 pub async fn connect_ssh_chain_headless(
     session_id: usize,
     chain: Vec<TargetSSHOptions>,
@@ -235,7 +240,18 @@ async fn connect_ssh_chain_inner(
         known_hosts,
         headless,
     };
-    connector.connect_chain(chain).await
+    // 建连总预算：防止握手/认证（含交互问答或中继等）异常时无限挂起
+    const CHAIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+    match tokio::time::timeout(CHAIN_CONNECT_TIMEOUT, connector.connect_chain(chain)).await {
+        Ok(result) => result,
+        Err(_) => Err(ConnectionError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "SSH connection timed out after {}s",
+                CHAIN_CONNECT_TIMEOUT.as_secs()
+            ),
+        ))),
+    }
 }
 
 struct Connector {
@@ -247,26 +263,55 @@ struct Connector {
     host_id: Option<usize>,
     tx: Sender<RCEvent>,
     known_hosts: KnownHosts,
-    /// 无头模式（批量执行等无终端 UI 的调用方）：未知主机公钥按
-    /// host_key_verification 内联代答（决策表同终端路径）、认证失败
-    /// 不进终端问答轮快速失败。见 connect_ssh_chain_headless。
+    /// 无头模式（批量执行 / SFTP / 端口转发等无终端 UI 的调用方）：
+    /// 未知主机公钥按 host_key_verification 内联代答（决策表同终端路径）、
+    /// 认证失败不进终端问答轮快速失败。见 connect_ssh_chain_headless。
     headless: bool,
 }
 
 
 /// 认证期终端输入等待者（标准 ssh 客户端行为的复刻）：kbd-int/password
 /// 提示写到终端显示后，等待用户在该终端按键（terminal_write → Write 命令
-/// → 此处），拼行直到回车作为应答。槽内带会话 id：多会话并存时（A 在
-/// 等密码、B 已进 shell）只劫持本会话的输入——否则 B 的击键会被喂进
-/// A 的密码缓冲（既污染密码又丢输入，多 Tab 场景实测可达）。
-/// 等待者槽：会话 id + 字节发送端
-type AuthInputWaiterSlot = Option<(
-    usize,
-    tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
-)>;
+/// → 此处），拼行直到回车作为应答。会话 id → 字节发送端映射：多会话可
+/// 并发认证（A 在等密码、B 也在等验证码），输入只路由到本会话的等待者——
+/// 既防跨会话劫持，也不再用单槽互相覆盖。
+type AuthInputWaiterMap = HashMap<usize, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>;
 
-pub static AUTH_INPUT_WAITER: std::sync::LazyLock<std::sync::Mutex<AuthInputWaiterSlot>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+pub static AUTH_INPUT_WAITER: std::sync::LazyLock<std::sync::Mutex<AuthInputWaiterMap>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// 等待者登记守卫：任何出口（含 future 被取消/会话断开）都清理本会话登记
+struct AuthInputWaiterGuard {
+    session_id: usize,
+}
+
+impl AuthInputWaiterGuard {
+    fn register(session_id: usize, tx: UnboundedSender<Vec<u8>>) -> Self {
+        AUTH_INPUT_WAITER
+            .lock()
+            .unwrap()
+            .insert(session_id, tx);
+        Self { session_id }
+    }
+}
+
+impl Drop for AuthInputWaiterGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = AUTH_INPUT_WAITER.lock() {
+            map.remove(&self.session_id);
+        }
+    }
+}
+
+/// 终端内认证问答的结果
+enum AuthPromptAnswer {
+    /// 用户回车提交的一行输入
+    Entered(String),
+    /// 用户按 Ctrl+C 中止问答
+    Cancelled,
+    /// 无头模式 / 超时 / 通道关闭（无输入）
+    Unavailable,
+}
 
 /// 远程 SSH 客户端状态机（迁移自 `warpgate-protocol-ssh/src/client/mod.rs::RemoteClient`）：
 /// - 支持在连接尚未完成时预入队 `ChannelOperation`（如 `OpenShell` / `RequestPty` / `RequestShell` / `ResizePty`）；
@@ -479,6 +524,9 @@ impl RemoteClient {
                 match client_event {
                     ClientHandlerEvent::Disconnect => {
                         self._on_disconnect().await;
+                        // 底层连接已断开：事件循环退出，避免持有自身通道使任务
+                        // 永远阻塞在 recv 上泄漏
+                        return Ok(true);
                     }
                     ClientHandlerEvent::ForwardedTcpIp(channel, params) => {
                         log::info!("[SSH {}] New forwarded connection: {:?}", self.id, params);
@@ -572,10 +620,12 @@ impl RemoteClient {
                 // 提交），不进 channel（此时 shell channel 未开）。带会话 id
                 // 过滤：其他会话的输入绝不能被劫持进本会话的密码缓冲
                 if let ChannelOperation::Data(ref data) = op {
-                    let waiter = AUTH_INPUT_WAITER.lock().unwrap().clone();
-                    if let Some((waiter_session, tx)) = waiter
-                        && waiter_session == self.id
-                    {
+                    let waiter = AUTH_INPUT_WAITER
+                        .lock()
+                        .unwrap()
+                        .get(&self.id)
+                        .cloned();
+                    if let Some(tx) = waiter {
                         let _ = tx.send(data.to_vec());
                         return Ok(false);
                     }
@@ -1109,11 +1159,14 @@ impl Connector {
     ///
     /// `echo = false`：密码类输入，不回显；`echo = true`：回显用户输入
     /// （用户名/验证码等，OpenSSH 用 RP_ECHO）。
-    async fn ask_in_terminal(&self, prompt: &str, echo: bool) -> Option<String> {
+    ///
+    /// Ctrl+C 中止问答（返回 Cancelled，调用方按取消/认证失败处理）；
+    /// 方向键等转义序列整段忽略，其他控制字节（除退格/回车）不进入输入缓冲。
+    async fn ask_in_terminal(&self, prompt: &str, echo: bool) -> AuthPromptAnswer {
         // 无头模式（批量执行）：没有终端可问，直接无应答（调用方按认证
         // 失败快速出错，不走 180s 问答轮）
         if self.headless {
-            return None;
+            return AuthPromptAnswer::Unavailable;
         }
         // 提示显示到终端。OpenSSH 的 read_passphrase 在开屏前先写一个 '\r'
         // （readpass.c:160 "ensure that show the prompt at the beginning of the
@@ -1123,60 +1176,102 @@ impl Connector {
             .tx
             .send(RCEvent::Output(1, bytes::Bytes::from(line)))
             .await;
-        // 注册输入等待（带会话 id，喂入侧按 id 过滤防跨会话劫持）
+        // 注册本会话输入等待（守卫保证任何出口都清理，不遗留过期槽位）
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        *AUTH_INPUT_WAITER.lock().unwrap() = Some((self.id, tx));
+        let _waiter_guard = AuthInputWaiterGuard::register(self.id, tx);
         // 拼行直到回车。echo=true 时把可打印字符回显到终端（同 tty ECHO 语义）。
         let mut buf: Vec<u8> = Vec::new();
-        let mut done: Option<Option<String>> = None;
+        let mut done: Option<AuthPromptAnswer> = None;
+        // 转义序列解析状态（跨 chunk 保持）：ESC [ ... 终止、ESC O x（SS3）、
+        // 裸 ESC/Alt 组合整体忽略
+        #[derive(Clone, Copy)]
+        enum EscState {
+            None,
+            Esc,
+            Csi,
+            Ss3,
+        }
+        let mut esc_state = EscState::None;
         while done.is_none() {
             match tokio::time::timeout(std::time::Duration::from_secs(180), rx.recv()).await {
                 Ok(Some(bytes)) => {
                     for b in bytes {
-                        if b == b'\r' || b == b'\n' {
-                            let text = String::from_utf8_lossy(&buf).into_owned();
-                            // readpassphrase 在关闭回显时于读完行后写一个 '\n'
-                            // （readpassphrase.c:166 `write(output, "\n", 1)`）；
-                            // 开着回显时 tty 已随回车回显换行，不再补。
-                            if !echo {
-                                let _ = self
-                                    .tx
-                                    .send(RCEvent::Output(1, bytes::Bytes::from("\r\n")))
-                                    .await;
-                            }
-                            done = Some(Some(text));
+                        // Ctrl+C 任何时刻都中止问答（含转义序列中途），不写入缓冲
+                        if b == 0x03 {
+                            done = Some(AuthPromptAnswer::Cancelled);
                             break;
                         }
-                        if b == 0x7f || b == 0x08 {
-                            buf.pop();
-                            if echo {
-                                // 回显退格：退格 + 空格 + 退格
-                                let _ = self
-                                    .tx
-                                    .send(RCEvent::Output(
-                                        1,
-                                        bytes::Bytes::from("\x08 \x08"),
-                                    ))
-                                    .await;
+                        if !matches!(esc_state, EscState::None) {
+                            match esc_state {
+                                EscState::Esc => match b {
+                                    b'[' => esc_state = EscState::Csi,
+                                    b'O' => esc_state = EscState::Ss3,
+                                    0x1b => esc_state = EscState::Esc,
+                                    _ => esc_state = EscState::None,
+                                },
+                                EscState::Csi => {
+                                    if (0x40..=0x7e).contains(&b) {
+                                        esc_state = EscState::None;
+                                    }
+                                }
+                                EscState::Ss3 => esc_state = EscState::None,
+                                EscState::None => {}
                             }
-                        } else {
-                            buf.push(b);
-                            if echo {
-                                let _ = self
-                                    .tx
-                                    .send(RCEvent::Output(1, bytes::Bytes::from(vec![b])))
-                                    .await;
+                            continue;
+                        }
+                        if b == 0x1b {
+                            esc_state = EscState::Esc;
+                            continue;
+                        }
+                        match b {
+                            b'\r' | b'\n' => {
+                                let text = String::from_utf8_lossy(&buf).into_owned();
+                                // readpassphrase 在关闭回显时于读完行后写一个 '\n'
+                                // （readpassphrase.c:166 `write(output, "\n", 1)`）；
+                                // 开着回显时 tty 已随回车回显换行，不再补。
+                                if !echo {
+                                    let _ = self
+                                        .tx
+                                        .send(RCEvent::Output(1, bytes::Bytes::from("\r\n")))
+                                        .await;
+                                }
+                                done = Some(AuthPromptAnswer::Entered(text));
+                                break;
+                            }
+                            0x7f | 0x08 => {
+                                buf.pop();
+                                if echo {
+                                    // 回显退格：退格 + 空格 + 退格
+                                    let _ = self
+                                        .tx
+                                        .send(RCEvent::Output(
+                                            1,
+                                            bytes::Bytes::from("\x08 \x08"),
+                                        ))
+                                        .await;
+                                }
+                            }
+                            // 其余控制字节（Ctrl+U 等）忽略，避免污染密码缓冲
+                            b if b < 0x20 => {}
+                            b => {
+                                buf.push(b);
+                                if echo {
+                                    let _ = self
+                                        .tx
+                                        .send(RCEvent::Output(1, bytes::Bytes::from(vec![b])))
+                                        .await;
+                                }
                             }
                         }
                     }
                 }
                 _ => {
-                    done = Some(None); // 超时或通道关闭
+                    // 超时或通道关闭
+                    done = Some(AuthPromptAnswer::Unavailable);
                 }
             }
         }
-        *AUTH_INPUT_WAITER.lock().unwrap() = None;
-        done.flatten()
+        done.unwrap_or(AuthPromptAnswer::Unavailable)
     }
 
     async fn authenticate_session(
@@ -1598,9 +1693,8 @@ impl Connector {
                                     p.prompt,
                                     p.echo
                                 );
-                                let answer = self.ask_in_terminal(&p.prompt, p.echo).await;
-                                match answer {
-                                    Some(a) => {
+                                match self.ask_in_terminal(&p.prompt, p.echo).await {
+                                    AuthPromptAnswer::Entered(a) => {
                                         log::debug!(
                                             "[SSH {}] kbd-int round {}: got user input \
                                              for {:?} ({} bytes)",
@@ -1628,7 +1722,16 @@ impl Connector {
                                         }
                                         responses.push(a);
                                     }
-                                    None => {
+                                    AuthPromptAnswer::Cancelled => {
+                                        log::warn!(
+                                            "[SSH {}] kbd-int input cancelled by user (Ctrl+C)",
+                                            self.id
+                                        );
+                                        return Err(ConnectionError::Authentication(
+                                            "Authentication cancelled".into(),
+                                        ));
+                                    }
+                                    AuthPromptAnswer::Unavailable => {
                                         // 超时/用户无输入：空应答继续（PAM 拒绝后重试）
                                         log::warn!(
                                             "[SSH {}] kbd-int input timeout/cancelled",
@@ -1777,8 +1880,13 @@ impl Connector {
                             ))
                             .await;
                         match self.ask_in_terminal("Password: ", false).await {
-                            Some(p) => (p, true),
-                            None => break, // 输入超时/会话中止
+                            AuthPromptAnswer::Entered(p) => (p, true),
+                            AuthPromptAnswer::Cancelled => {
+                                return Err(ConnectionError::Authentication(
+                                    "Authentication cancelled".into(),
+                                ));
+                            }
+                            AuthPromptAnswer::Unavailable => break, // 输入超时/会话中止
                         }
                     };
                     let response = session

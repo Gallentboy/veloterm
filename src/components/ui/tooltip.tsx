@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTooltipPlacement, TOOLTIP_HIDDEN_STYLE, type TooltipAlign, type TooltipSide } from '@/hooks/useTooltipPlacement';
 import { cn } from '@/lib/utils';
@@ -28,22 +28,37 @@ export function Tooltip({
   delay = 200,
 }: TooltipProps) {
   const [visible, setVisible] = useState(false);
-  const [timer, setTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
+  // 定时器存 ref：重复 show（mouseenter + focus）先清旧计时器再重排，
+  // 避免旧计时器丢失引用后无人清理、悬停离开仍弹出；卸载时也清理。
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
 
   const show = () => {
-    const t = setTimeout(() => {
+    clearTimer();
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
       setVisible(true);
     }, delay);
-    setTimer(t);
   };
 
   const hide = () => {
-    if (timer) {
-      clearTimeout(timer);
-      setTimer(null);
-    }
+    clearTimer();
     setVisible(false);
   };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const { anchorRef, tooltipRef, style } = useTooltipPlacement<HTMLDivElement>(
     visible,

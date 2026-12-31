@@ -1,5 +1,5 @@
 import { KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import type { SelectMenuOption } from '@/components/ui/SelectMenu';
@@ -23,12 +23,6 @@ interface AiProviderDialogProps {
   onClose: () => void;
 }
 
-const PROVIDER_TYPES: SelectMenuOption[] = [
-  { value: 'openai', label: 'OpenAI 兼容' },
-  { value: 'anthropic', label: 'Anthropic (Claude)' },
-  { value: 'gemini', label: 'Google Gemini' },
-];
-
 const TYPE_PLACEHOLDERS: Record<string, string> = {
   openai: 'gpt-4o-mini',
   anthropic: 'claude-sonnet-4-5',
@@ -45,6 +39,14 @@ const TYPE_DEFAULT_BASE_URLS: Record<string, string> = {
 /** AI 供应商新建/编辑：名称/类型/端点/模型 + 多 Key 轮询池编辑 + 连通性测试 */
 export function AiProviderDialog({ node, onSave, onClose }: AiProviderDialogProps) {
   const { t } = useTranslation();
+  const providerTypeOptions: SelectMenuOption[] = useMemo(
+    () => [
+      { value: 'openai', label: t('ai.provider.typeOpenaiCompat', 'OpenAI 兼容') },
+      { value: 'anthropic', label: 'Anthropic (Claude)' },
+      { value: 'gemini', label: 'Google Gemini' },
+    ],
+    [t],
+  );
   const [name, setName] = useState(node?.name ?? '');
   const [providerType, setProviderType] = useState<string>(node?.providerType ?? 'openai');
   const [baseUrl, setBaseUrl] = useState(node?.baseUrl ?? '');
@@ -181,7 +183,7 @@ export function AiProviderDialog({ node, onSave, onClose }: AiProviderDialogProp
                     setBaseUrl('');
                   }
                 }}
-                options={PROVIDER_TYPES}
+                options={providerTypeOptions}
               />
             </FormField>
           </div>

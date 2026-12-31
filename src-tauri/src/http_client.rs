@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tauri::State;
 
-use crate::sftp::manager::{connect_sftp_with_state, get_sftp_ssh_handle, resolve_host_chain, sftp_exec_capture_status};
+use crate::sftp::manager::{connect_sftp_with_state, get_sftp_ssh_handle, resolve_host_chain, sftp_exec_capture_status_limited};
 use crate::sftp::types::SftpState;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -116,12 +116,49 @@ fn parse_curl_response(raw: &str, fallback_ms: u64) -> Result<HttpResponseResult
         }
     }
 
-    // 分离最后一个 HTTP header block（兼容重定向或 100-continue）与 body
+    // 解析响应头：支持 100 Continue / 代理 CONNECT 等多个响应头块——
+    // 连续消费所有以 HTTP 状态行开头的 header block，取最后一个作为最终
+    // 响应头（旧实现取第一个块，会把中间响应当最终响应）
     let normalized = main_part.replace("\r\n", "\n");
-    let (header_block, body) = match normalized.split_once("\n\n") {
-        Some((h, b)) => (h, b.trim_end_matches('\n').to_string()),
-        None => (normalized.as_str(), String::new()),
+    let is_status_line = |line: &str| {
+        let mut parts = line.splitn(3, ' ');
+        let Some(ver) = parts.next() else {
+            return false;
+        };
+        let Some(code) = parts.next() else {
+            return false;
+        };
+        ver.starts_with("HTTP/")
+            && code.len() == 3
+            && code.chars().all(|c| c.is_ascii_digit())
     };
+    let (header_block, body) = if is_status_line(normalized.lines().next().unwrap_or("")) {
+        let mut rest = normalized.as_str();
+        let mut last_header: &str = "";
+        loop {
+            if !is_status_line(rest.lines().next().unwrap_or("")) {
+                break;
+            }
+            match rest.split_once("\n\n") {
+                Some((head, tail)) => {
+                    last_header = head;
+                    rest = tail;
+                }
+                None => {
+                    last_header = rest;
+                    rest = "";
+                    break;
+                }
+            }
+        }
+        (last_header, rest)
+    } else {
+        match normalized.split_once("\n\n") {
+            Some((h, b)) => (h, b),
+            None => (normalized.as_str(), ""),
+        }
+    };
+    let body = body.trim_end_matches('\n').to_string();
 
     let mut status_text = String::new();
     let mut headers = Vec::new();
@@ -182,7 +219,22 @@ pub async fn http_send_request(
             .ok_or_else(|| "SSH session handle unavailable".to_string())?;
         let cmd = build_curl_command(&spec, &method_str, timeout);
         let started = Instant::now();
-        let (out, code) = sftp_exec_capture_status(&ssh, &cmd, timeout + 5).await?;
+        // curl 的 meta 尾标在输出末尾，放大上限（默认 1MB 会截掉 meta 并失去
+        // 状态码）；仍设硬上限并向用户明确报超限，避免无界内存。
+        const SSH_HTTP_MAX_BYTES: usize = 8 * 1024 * 1024;
+        let (out, code, truncated) = sftp_exec_capture_status_limited(
+            &ssh,
+            &cmd,
+            timeout + 5,
+            SSH_HTTP_MAX_BYTES,
+        )
+        .await?;
+        if truncated {
+            return Err(format!(
+                "HTTP 响应超过 {} MB 上限，请改用其他方式传输大响应",
+                SSH_HTTP_MAX_BYTES / (1024 * 1024)
+            ));
+        }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         if code.unwrap_or(0) != 0 && !out.contains(CURL_META_MARKER) {
             return Err(if out.trim().is_empty() {
@@ -263,6 +315,18 @@ mod tests {
         assert_eq!(res.duration_ms, 123);
         assert_eq!(res.headers.len(), 2);
         assert_eq!(res.body, "{\"ok\":true}");
+    }
+
+    #[test]
+    fn parses_last_header_block_after_interim_response() {
+        let raw = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nX-Final: yes\r\n\r\nbody\n__VT_HTTP_META__201 0.5\n";
+        let res = parse_curl_response(raw, 10).unwrap();
+        assert_eq!(res.status, 201);
+        assert_eq!(res.status_text, "Created");
+        assert_eq!(res.body, "body");
+        assert_eq!(res.headers.len(), 2);
+        assert!(res.headers.iter().any(|h| h.key == "X-Final" && h.value == "yes"));
+        assert!(!res.headers.iter().any(|h| h.key == "X-Continue"));
     }
 
     #[test]

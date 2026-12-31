@@ -1,4 +1,5 @@
 import { Loader } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 
@@ -10,10 +11,11 @@ import { cn } from '@/lib/utils';
  * 组件层不接 i18n（调用方如需本地化可传 aria-label 覆盖）。
  */
 function Spinner({ className, ...props }: React.ComponentProps<'svg'>) {
+  const { t } = useTranslation();
   return (
     <Loader
       role="status"
-      aria-label="Loading"
+      aria-label={t('common.loading', '加载中')}
       className={cn('size-4 animate-spin', className)}
       {...props}
     />

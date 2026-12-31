@@ -107,7 +107,7 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
       hosts.map((h) => ({
         value: String(h.id),
         label: h.name,
-        subLabel: `${h.username}@${h.host}:${h.port}`,
+        description: `${h.username}@${h.host}:${h.port}`,
       })),
     [hosts],
   );
@@ -119,11 +119,11 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
 
   const kindOptions = useMemo(
     () => [
-      { value: 'local', label: 'Local (-L)' },
-      { value: 'remote', label: 'Remote (-R)' },
+      { value: 'local', label: `${t('portForward.kind.local')} (-L)` },
+      { value: 'remote', label: `${t('portForward.kind.remote')} (-R)` },
       { value: 'dynamic', label: 'SOCKS5 (-D)' },
     ],
-    [],
+    [t],
   );
 
   const loadRulesAndStates = useCallback(async () => {
@@ -392,7 +392,7 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
       {/* 一键预设模板 + 规则编辑栏 */}
       <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-surface/40 p-3">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-foreground-subtle">
+          <span className="inline-flex items-center gap-1 text-ui-2xs font-medium text-foreground-subtle">
             <Sparkles className="size-3 text-terminal-blue" />
             {t('portForwardMgr.presetsLabel')}:
           </span>
@@ -401,7 +401,7 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
               key={preset.id}
               type="button"
               onClick={() => applyPreset(preset)}
-              className="rounded-md border border-border/70 bg-background px-2 py-0.5 font-mono text-[11px] text-foreground-subtle transition-colors hover:border-terminal-blue/60 hover:text-foreground"
+              className="rounded-md border border-border/70 bg-background px-2 py-0.5 font-mono text-ui-2xs text-foreground-subtle transition-colors hover:border-terminal-blue/60 hover:text-foreground"
             >
               {preset.label}
             </button>
@@ -457,8 +457,8 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
               />
             </>
           ) : (
-            <span className="font-mono text-[11px] text-foreground-subtlest">
-              SOCKS5 Dynamic Proxy
+            <span className="font-mono text-ui-2xs text-foreground-subtlest">
+              {t('portForwardMgr.socks5DynamicProxy', 'SOCKS5 动态代理')}
             </span>
           )}
 
@@ -521,8 +521,12 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
                         {hostNameById.get(rule.hostId) ?? `#${rule.hostId}`}
                       </td>
                       <td className="px-3 py-2">
-                        <span className="rounded bg-terminal-blue/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-terminal-blue">
-                          {rule.kind === 'local' ? '-L Local' : rule.kind === 'remote' ? '-R Remote' : '-D SOCKS5'}
+                        <span className="rounded bg-terminal-blue/15 px-1.5 py-0.5 font-mono text-ui-xs font-semibold uppercase text-terminal-blue">
+                          {rule.kind === 'local'
+                            ? `-L ${t('portForward.kind.local')}`
+                            : rule.kind === 'remote'
+                              ? `-R ${t('portForward.kind.remote')}`
+                              : '-D SOCKS5'}
                         </span>
                       </td>
                       <td className="px-3 py-2 font-mono">
@@ -546,13 +550,15 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
                         </div>
                       </td>
                       <td className="px-3 py-2 font-mono text-foreground-subtle">
-                        {rule.kind === 'dynamic' ? 'Dynamic (SOCKS5)' : `${rule.targetHost}:${rule.targetPort}`}
+                        {rule.kind === 'dynamic'
+                          ? `${t('portForward.kind.dynamic')} (SOCKS5)`
+                          : `${rule.targetHost}:${rule.targetPort}`}
                       </td>
                       <td className="px-3 py-2">
                         <div className="inline-flex items-center gap-1.5">
                           <span
                             className={cn(
-                              'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
+                              'rounded px-1.5 py-0.5 text-ui-xs font-semibold uppercase',
                               status === 'active'
                                 ? 'bg-terminal-green/15 text-terminal-green'
                                 : status === 'starting'
@@ -562,7 +568,7 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
                                     : 'bg-surface text-foreground-subtlest',
                             )}
                           >
-                            {status}
+                            {t(`portForward.status.${status}`, status)}
                           </span>
                           {rt?.lastError ? (
                             <ControlHintTooltip title={rt.lastError} side="top">
@@ -571,9 +577,13 @@ export const PortForwardScreen = memo(function PortForwardScreen() {
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-3 py-2 font-mono text-[11px] text-foreground-subtle">
-                        <div>{rt?.activeConnections ?? 0} conn</div>
-                        <div className="text-[10px] text-foreground-subtlest">
+                      <td className="px-3 py-2 font-mono text-ui-2xs text-foreground-subtle">
+                        <div>
+                          {t('portForwardMgr.connCount', '{{count}} 连接', {
+                            count: rt?.activeConnections ?? 0,
+                          })}
+                        </div>
+                        <div className="text-ui-xs text-foreground-subtlest">
                           ↑ {formatBytes(rt?.bytesOut ?? 0)} · ↓ {formatBytes(rt?.bytesIn ?? 0)}
                         </div>
                       </td>

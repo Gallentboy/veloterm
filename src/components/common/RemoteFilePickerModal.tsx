@@ -1,5 +1,5 @@
 import { ArrowUp, FileText, Folder, RefreshCw, Server } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ControlHintTooltip } from '@/components/ControlHintTooltip';
 import { Button } from '@/components/ui/button';
@@ -55,7 +55,7 @@ export const RemoteFilePickerModal = memo(function RemoteFilePickerModal({
     return hosts.map((h) => ({
       value: String(h.id),
       label: activeIds.has(h.id) ? `${h.name} (${t('remotePicker.connected')})` : h.name,
-      subLabel: `${h.username}@${h.host}:${h.port}`,
+      description: `${h.username}@${h.host}:${h.port}`,
     }));
   }, [hosts, sessions, t]);
 
@@ -66,35 +66,22 @@ export const RemoteFilePickerModal = memo(function RemoteFilePickerModal({
   const [selectedItem, setSelectedItem] = useState<RemoteFileItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // 初始化默认选中主机
-  useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setSelectedItem(null);
-    const preferred =
-      activeSession?.hostId ??
-      sessions[0]?.hostId ??
-      hosts[0]?.id;
-    if (preferred !== undefined) {
-      setSelectedHostId(String(preferred));
-      const matchedSession = sessions.find((s) => s.hostId === preferred);
-      const initPath = matchedSession?.currentPath || '/';
-      setCurrentPath(initPath);
-      setPathDraft(initPath);
-    }
-  }, [open, activeSession, sessions, hosts]);
+  /** 目录加载请求序号：快速切换主机/路径时只采纳最后一次请求的响应 */
+  const loadSeqRef = useRef(0);
 
   const loadDirectory = useCallback(
     async (hostIdStr: string, targetPath: string) => {
       const hostIdNum = Number(hostIdStr);
       if (!hostIdStr || Number.isNaN(hostIdNum)) return;
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       setError(null);
       setSelectedItem(null);
       try {
         await connectSftp(hostIdStr, hostIdNum);
+        if (seq !== loadSeqRef.current) return;
         const list = await listRemoteDirectory(hostIdStr, targetPath);
+        if (seq !== loadSeqRef.current) return;
         const sorted = [...list].sort((a, b) => {
           if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
           return a.name.localeCompare(b.name);
@@ -103,20 +90,50 @@ export const RemoteFilePickerModal = memo(function RemoteFilePickerModal({
         setCurrentPath(targetPath);
         setPathDraft(targetPath);
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [],
   );
 
+  /** 本次打开周期是否已完成默认主机初始化（避免打开期间会话更新反复重置选择） */
+  const openInitHandledRef = useRef(false);
+
+  // 弹窗打开期间初始化默认选中主机与路径（每个打开周期仅一次；关闭时作废在途加载）
   useEffect(() => {
-    if (!open || !selectedHostId) return;
-    void loadDirectory(selectedHostId, currentPath);
-    // 仅在弹窗打开或切换主机时自动拉取当前路径
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, selectedHostId]);
+    if (!open) {
+      openInitHandledRef.current = false;
+      loadSeqRef.current += 1;
+      return;
+    }
+    if (openInitHandledRef.current) return;
+    const preferred =
+      activeSession?.hostId ??
+      sessions[0]?.hostId ??
+      hosts[0]?.id;
+    if (preferred === undefined) return;
+    openInitHandledRef.current = true;
+    setError(null);
+    setSelectedItem(null);
+    setSelectedHostId(String(preferred));
+    const matchedSession = sessions.find((s) => s.hostId === preferred);
+    const initPath = matchedSession?.currentPath || '/';
+    setCurrentPath(initPath);
+    setPathDraft(initPath);
+    void loadDirectory(String(preferred), initPath);
+  }, [open, activeSession, sessions, hosts, loadDirectory]);
+
+  useEffect(
+    () => () => {
+      loadSeqRef.current += 1;
+    },
+    [],
+  );
 
   const filteredEntries = useMemo(() => {
     if (!acceptExtensions || acceptExtensions.length === 0) return entries;
@@ -164,6 +181,7 @@ export const RemoteFilePickerModal = memo(function RemoteFilePickerModal({
                 const nextPath = s?.currentPath || '/';
                 setCurrentPath(nextPath);
                 setPathDraft(nextPath);
+                void loadDirectory(val, nextPath);
               }}
             />
           </div>
@@ -274,7 +292,7 @@ export const RemoteFilePickerModal = memo(function RemoteFilePickerModal({
                     <span className="truncate font-mono">{item.name}</span>
                   </div>
                   {!item.is_dir ? (
-                    <span className="shrink-0 font-mono text-[11px] text-foreground-subtlest">
+                    <span className="shrink-0 font-mono text-ui-2xs text-foreground-subtlest">
                       {item.size}
                     </span>
                   ) : null}

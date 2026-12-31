@@ -30,7 +30,7 @@ export function FormField({ label, hint, children, className }: { label: ReactNo
   );
 }
 
-const controlClassName =
+export const controlClassName =
   'h-8 w-full rounded-md border border-border bg-input px-2 text-ui-base text-foreground outline-none transition-colors placeholder:text-foreground-subtlest focus:border-border-hover';
 
 export function TextInput(props: React.ComponentProps<'input'>) {

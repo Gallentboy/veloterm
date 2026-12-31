@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 /// 定位 jq 二进制或其宿主
@@ -97,7 +97,8 @@ pub async fn execute_jq_filter(json_input: String, filter: String) -> Result<Str
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     #[cfg(windows)]
     {
@@ -110,28 +111,60 @@ pub async fn execute_jq_filter(json_input: String, filter: String) -> Result<Str
         .spawn()
         .map_err(|e| format!("启动 jq 进程失败: {e}"))?;
 
-    let mut stdin = child
+    let stdin = child
         .stdin
         .take()
         .ok_or_else(|| "无法接管 jq 输入流".to_string())?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "无法接管 jq 输出流".to_string())?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "无法接管 jq 错误流".to_string())?;
 
-    // 异步喂入数据并在超时内收集输出
-    let write_task = async move {
-        stdin.write_all(json_input.as_bytes()).await?;
-        stdin.shutdown().await?;
-        Ok::<(), std::io::Error>(())
-    };
-
+    // 并行写 stdin、读 stdout/stderr 与等待退出（防管道写满死锁；超时统一回收）
     let execution = async {
-        let (write_res, wait_res) = tokio::join!(write_task, child.wait_with_output());
-        write_res.map_err(|e| format!("写入数据失败: {e}"))?;
-        let output = wait_res.map_err(|e| format!("执行异常: {e}"))?;
-        Ok::<std::process::Output, String>(output)
+        // stdin 必须随写任务一起 drop（shutdown 不保证关闭底层管道，jq 会等 EOF 到超时）
+        let write_task = async move {
+            let mut stdin = stdin;
+            stdin.write_all(json_input.as_bytes()).await?;
+            stdin.shutdown().await?;
+            Ok::<(), std::io::Error>(())
+        };
+        let io_task = async {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let (out_res, err_res, status_res) = tokio::join!(
+                stdout.read_to_end(&mut out),
+                stderr.read_to_end(&mut err),
+                child.wait(),
+            );
+            out_res.map_err(|e| format!("读取 jq 输出失败: {e}"))?;
+            err_res.map_err(|e| format!("读取 jq 错误输出失败: {e}"))?;
+            let status = status_res.map_err(|e| format!("等待 jq 进程失败: {e}"))?;
+            Ok::<std::process::Output, String>(std::process::Output {
+                status,
+                stdout: out,
+                stderr: err,
+            })
+        };
+        let (write_res, output_res) = tokio::join!(write_task, io_task);
+        // jq 因 filter 语法错提前退出时写 stdin 会 BrokenPipe；不掩盖 jq 自身的 stderr 报错
+        if let Err(e) = write_res
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(format!("写入数据失败: {e}"));
+        }
+        output_res
     };
 
     let output = match tokio::time::timeout(Duration::from_secs(3), execution).await {
         Ok(res) => res?,
         Err(_) => {
+            // 显式 kill + wait 回收子进程（kill_on_drop 另作兼底），不留孤儿/僵尸
+            let _ = child.kill().await;
             return Err("jq 过滤执行超时（3 秒上限）".to_string());
         }
     };

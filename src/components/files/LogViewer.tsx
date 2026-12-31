@@ -30,8 +30,12 @@ interface SftpFileTailContent {
 }
 
 type LogLevel = 'all' | 'error' | 'warn' | 'info';
+type LogLineLevel = 'error' | 'warn' | 'info' | 'debug' | 'normal';
 
-function detectLineLevel(line: string): 'error' | 'warn' | 'info' | 'debug' | 'normal' {
+/** 单次渲染的日志行窗口：大日志/过滤结果只渲染尾部 N 行，其余按需「显示更早」 */
+const LOG_RENDER_PAGE_SIZE = 1000;
+
+function detectLineLevel(line: string): LogLineLevel {
   if (/\b(ERROR|FATAL|CRITICAL|SEVERE|EXCEPTION)\b/i.test(line)) return 'error';
   if (/\b(WARN|WARNING)\b/i.test(line)) return 'warn';
   if (/\b(INFO|NOTICE)\b/i.test(line)) return 'info';
@@ -53,7 +57,7 @@ function HighlightedLine({
 }: {
   text: string;
   search: string;
-  level: 'error' | 'warn' | 'info' | 'debug' | 'normal';
+  level: LogLineLevel;
 }) {
   const parts = useMemo(() => {
     if (!search) return [text];
@@ -90,6 +94,32 @@ function HighlightedLine({
   );
 }
 
+/** 单行日志（memo）：follow 追加新行时已有行 props 不变，跳过重渲染 */
+const LogLineRow = memo(function LogLineRow({
+  index,
+  line,
+  level,
+  search,
+}: {
+  index: number;
+  line: string;
+  level: LogLineLevel;
+  search: string;
+}) {
+  return (
+    <div className="flex items-start gap-2.5 rounded-xs px-1 hover:bg-surface/50 font-mono">
+      {/* 序号列 */}
+      <span className="w-10 shrink-0 text-right text-foreground-subtlest select-none">
+        {index}
+      </span>
+      {/* 日志正文 */}
+      <div className="min-w-0 flex-1 break-all whitespace-pre-wrap">
+        <HighlightedLine text={line} search={search} level={level} />
+      </div>
+    </div>
+  );
+});
+
 export const LogViewer = memo(function LogViewer({
   initialContent,
   hostId,
@@ -99,17 +129,24 @@ export const LogViewer = memo(function LogViewer({
   const { t } = useTranslation();
 
   // 1. 日志行缓冲与文件偏移状态
+  const initialByteSize = useMemo(
+    () =>
+      initialContent !== undefined ? new TextEncoder().encode(initialContent).length : 0,
+    [initialContent],
+  );
   const [lines, setLines] = useState<string[]>(() => {
     if (initialContent !== undefined) {
       return initialContent.split(/\r?\n/);
     }
     return [];
   });
-  const [totalSize, setTotalSize] = useState<number>(0);
+  const [totalSize, setTotalSize] = useState<number>(initialByteSize);
   const [startOffset, setStartOffset] = useState<number>(0);
-  const [endOffset, setEndOffset] = useState<number>(0);
+  const [endOffset, setEndOffset] = useState<number>(initialByteSize);
   const [loading, setLoading] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  /** 当前渲染的尾部行数上限（大日志/过滤结果避免一次挂载全部 DOM 行） */
+  const [renderedLimit, setRenderedLimit] = useState(LOG_RENDER_PAGE_SIZE);
 
   // 2. 实时跟随 (Tail -f) 与自动滚底
   const [follow, setFollow] = useState(true);
@@ -121,9 +158,18 @@ export const LogViewer = memo(function LogViewer({
   const [searchInput, setSearchInput] = useState('');
   const deferredSearch = useDeferredValue(searchInput.trim().toLowerCase());
 
-  // 4. 初次加载：拉取末尾 256KB
+  // 4. 初次加载：父层已提供全文（预览弹窗）则按字节数初始化偏移；否则拉取末尾 256KB
   useEffect(() => {
-    if (initialContent !== undefined || hostId === undefined || !remotePath) return;
+    if (hostId === undefined || !remotePath) return;
+    setRenderedLimit(LOG_RENDER_PAGE_SIZE);
+    if (initialContent !== undefined) {
+      const bytes = new TextEncoder().encode(initialContent).length;
+      setLines(initialContent.split(/\r?\n/));
+      setTotalSize(bytes);
+      setStartOffset(0);
+      setEndOffset(bytes);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     (async () => {
@@ -179,6 +225,10 @@ export const LogViewer = memo(function LogViewer({
       }
 
       setLines((prev) => [...earlierLines, ...prev]);
+      // 让新载入的历史行（最多一个渲染窗口步长）出现在当前视图上方
+      setRenderedLimit(
+        (limit) => limit + Math.min(earlierLines.length, LOG_RENDER_PAGE_SIZE),
+      );
 
       // 保持视觉滚动位置不动（新行在顶部插入后平移 scrollTop）
       requestAnimationFrame(() => {
@@ -195,8 +245,11 @@ export const LogViewer = memo(function LogViewer({
   }, [loadingEarlier, startOffset, hostId, remotePath]);
 
   // 6. Tail -f 实时追随轮询（每 1.5 秒检查一次新字节）
+  // 空文件（initialContent="" 或 tail 返回空）时 offsets 为 0 但 lines 已就绪，仍需轮询后续追加
+  const followEnabled =
+    follow && hostId !== undefined && Boolean(remotePath) && (endOffset > 0 || lines.length > 0);
   useEffect(() => {
-    if (!follow || hostId === undefined || !remotePath || endOffset === 0) return;
+    if (!followEnabled) return;
     let timer: NodeJS.Timeout | null = null;
     let cancelled = false;
 
@@ -244,7 +297,7 @@ export const LogViewer = memo(function LogViewer({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [follow, hostId, remotePath, endOffset, userScrolledUp]);
+  }, [followEnabled, hostId, remotePath, endOffset, userScrolledUp]);
 
   // 初次加载完成自动滚底
   const initialScrolledRef = useRef(false);
@@ -275,7 +328,7 @@ export const LogViewer = memo(function LogViewer({
 
   // 7. 计算过滤后的行数据
   const displayItems = useMemo(() => {
-    const result: { index: number; line: string; level: 'error' | 'warn' | 'info' | 'debug' | 'normal' }[] = [];
+    const result: { index: number; line: string; level: LogLineLevel }[] = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const level = detectLineLevel(line);
@@ -295,6 +348,31 @@ export const LogViewer = memo(function LogViewer({
     return result;
   }, [lines, levelFilter, deferredSearch]);
 
+  // 过滤条件变化时重置渲染窗口（回到最近 N 行）
+  useEffect(() => {
+    setRenderedLimit(LOG_RENDER_PAGE_SIZE);
+  }, [levelFilter, deferredSearch]);
+
+  // 只渲染尾部 renderedLimit 行；更早的行按需展开（避免大日志一次挂载数万 DOM 行）
+  const hiddenEarlierCount = Math.max(0, displayItems.length - renderedLimit);
+  const visibleDisplayItems = useMemo(
+    () => (hiddenEarlierCount > 0 ? displayItems.slice(hiddenEarlierCount) : displayItems),
+    [displayItems, hiddenEarlierCount],
+  );
+
+  const handleShowMoreLines = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const prevScrollHeight = container?.scrollHeight ?? 0;
+    const prevScrollTop = container?.scrollTop ?? 0;
+    setRenderedLimit((limit) => limit + LOG_RENDER_PAGE_SIZE);
+    // 顶部插入更早行后保持当前视觉滚动位置
+    requestAnimationFrame(() => {
+      if (container) {
+        container.scrollTop = prevScrollTop + (container.scrollHeight - prevScrollHeight);
+      }
+    });
+  }, []);
+
   // 8. 复制当前可见日志
   const [copied, setCopied] = useState(false);
   const handleCopy = useCallback(async () => {
@@ -310,6 +388,7 @@ export const LogViewer = memo(function LogViewer({
 
   const handleClear = useCallback(() => {
     setLines([]);
+    setRenderedLimit(LOG_RENDER_PAGE_SIZE);
   }, []);
 
   return (
@@ -340,7 +419,7 @@ export const LogViewer = memo(function LogViewer({
           </div>
 
           {/* 级别过滤器 Segmented Buttons */}
-          <div className="flex items-center rounded-lg border border-border/70 bg-background p-0.5 text-[11px]">
+          <div className="flex items-center rounded-lg border border-border/70 bg-background p-0.5 text-ui-2xs">
             {(['all', 'error', 'warn', 'info'] as LogLevel[]).map((lvl) => {
               const active = levelFilter === lvl;
               const label =
@@ -378,12 +457,20 @@ export const LogViewer = memo(function LogViewer({
         <div className="flex items-center gap-2 text-ui-xs">
           {/* 大小与行数统计 */}
           <span className="text-foreground-subtlest">
-            {displayItems.length} 行 · 已载入 {formatSize(endOffset - startOffset)} / 总 {formatSize(totalSize || endOffset)}
+            {t('files.logStats', '{{lines}} 行 · 已载入 {{loaded}} / 总 {{total}}', {
+              lines: displayItems.length,
+              loaded: formatSize(endOffset - startOffset),
+              total: formatSize(totalSize || endOffset),
+            })}
           </span>
 
           {/* 实时追随开关 (Tail -f) */}
           <ControlHintTooltip
-            title={follow ? t('files.followMode') + ' (ON)' : t('files.followMode') + ' (OFF)'}
+            title={
+              follow
+                ? t('files.followModeOn', '实时追随 (ON)')
+                : t('files.followModeOff', '实时追随 (OFF)')
+            }
             side="top"
           >
             <button
@@ -448,7 +535,7 @@ export const LogViewer = memo(function LogViewer({
               type="button"
               disabled={loadingEarlier}
               onClick={() => void handleLoadEarlier()}
-              className="flex items-center gap-1.5 rounded-full border border-border/70 bg-surface/70 px-3 py-1 text-[11px] text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-40"
+              className="flex items-center gap-1.5 rounded-full border border-border/70 bg-surface/70 px-3 py-1 text-ui-2xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-40"
             >
               {loadingEarlier ? (
                 <Spinner className="size-3 text-foreground-subtle" />
@@ -458,8 +545,27 @@ export const LogViewer = memo(function LogViewer({
               <span>{t('files.loadEarlier')}</span>
             </button>
           </div>
-        ) : lines.length > 0 ? (
-          <div className="flex justify-center pb-2 text-[10px] text-foreground-subtlest select-none">
+        ) : null}
+
+        {/* 渲染窗口截断提示：点击展开更早的本地已加载行 */}
+        {hiddenEarlierCount > 0 ? (
+          <div className="flex justify-center pb-2">
+            <button
+              type="button"
+              onClick={handleShowMoreLines}
+              className="flex items-center gap-1.5 rounded-full border border-border/70 bg-surface/70 px-3 py-1 text-ui-2xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+            >
+              <History className="size-3" />
+              <span>
+                {t('files.showEarlierLines', '显示更早的 {{count}} 行（共隐含 {{hidden}} 行）', {
+                  count: Math.min(LOG_RENDER_PAGE_SIZE, hiddenEarlierCount),
+                  hidden: hiddenEarlierCount,
+                })}
+              </span>
+            </button>
+          </div>
+        ) : startOffset <= 0 && lines.length > 0 ? (
+          <div className="flex justify-center pb-2 text-ui-xs text-foreground-subtlest select-none">
             ── {t('files.reachedTop')} ──
           </div>
         ) : null}
@@ -468,26 +574,20 @@ export const LogViewer = memo(function LogViewer({
         {loading && lines.length === 0 ? (
           <div className="flex h-32 items-center justify-center gap-2 text-foreground-subtle">
             <Spinner className="size-4" />
-            <span>Tail 读取中...</span>
+            <span>{t('files.tailLoading', 'Tail 读取中...')}</span>
           </div>
         ) : null}
 
-        {/* 日志行列表 */}
+        {/* 日志行列表（只渲染尾部窗口，避免大日志一次挂载全部行） */}
         <div className="space-y-0.5">
-          {displayItems.map(({ index, line, level }) => (
-            <div
+          {visibleDisplayItems.map(({ index, line, level }) => (
+            <LogLineRow
               key={index}
-              className="flex items-start gap-2.5 rounded-xs px-1 hover:bg-surface/50 font-mono"
-            >
-              {/* 序号列 */}
-              <span className="w-10 shrink-0 text-right text-foreground-subtlest select-none">
-                {index}
-              </span>
-              {/* 日志正文 */}
-              <div className="min-w-0 flex-1 break-all whitespace-pre-wrap">
-                <HighlightedLine text={line} search={deferredSearch} level={level} />
-              </div>
-            </div>
+              index={index}
+              line={line}
+              level={level}
+              search={deferredSearch}
+            />
           ))}
         </div>
 
@@ -496,10 +596,10 @@ export const LogViewer = memo(function LogViewer({
           <button
             type="button"
             onClick={scrollToBottom}
-            className="sticky bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full border border-border/80 bg-popover/90 px-3 py-1 shadow-lg backdrop-blur-xs text-[11px] text-foreground transition-all hover:bg-hover"
+            className="sticky bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-full border border-border/80 bg-popover/90 px-3 py-1 shadow-lg backdrop-blur-xs text-ui-2xs text-foreground transition-all hover:bg-hover"
           >
             <ArrowDown className="size-3 text-terminal-green" />
-            <span>滚动到最新日志</span>
+            <span>{t('files.scrollToLatestLog', '滚动到最新日志')}</span>
           </button>
         ) : null}
       </div>

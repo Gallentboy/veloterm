@@ -330,8 +330,7 @@ pub async fn webhook_log_replay(
     let pool_clone = pool.inner().clone();
     let (rule, ctx) = tokio::task::spawn_blocking(move || {
         let conn = pool_clone.get().map_err(|e| e.to_string())?;
-        let (logs, _) = store::list_logs(&conn, 1, 0, None)?;
-        let log = logs.into_iter().find(|l| l.id == log_id)
+        let log = store::get_log(&conn, &log_id)?
             .ok_or_else(|| format!("未找到指定的审计日志 #{log_id}"))?;
 
         let rule_id = log.rule_id.ok_or("该日志未匹配到有效规则，无法直接重放")?;

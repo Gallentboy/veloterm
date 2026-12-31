@@ -2,12 +2,14 @@ import { Columns2, FileCode, FolderSync, Plus, Server } from 'lucide-react';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { SftpSessionView } from '@/components/files/SftpSessionView';
 import { SftpTabTrigger } from '@/components/files/SftpTabTrigger';
@@ -130,6 +132,20 @@ export function FilesScreen({ isVisible = true, onNavigateHosts, onOpenEditor, o
 
   // 点击外部 / Escape 关闭：document 捕获阶段监听，不受子树 stopPropagation 影响
   useDismissOnOutsidePointer(Boolean(paneMenu), paneMenuRef, closePaneMenu);
+
+  // 菜单挂载后按实际尺寸做视口夹取（菜单经 portal 挂 body，fixed 坐标）
+  useLayoutEffect(() => {
+    if (!paneMenu) return;
+    const el = paneMenuRef.current;
+    if (!el) return;
+    const margin = 8;
+    const rect = el.getBoundingClientRect();
+    const x = Math.max(margin, Math.min(paneMenu.x, window.innerWidth - rect.width - margin));
+    const y = Math.max(margin, Math.min(paneMenu.y, window.innerHeight - rect.height - margin));
+    if (x !== paneMenu.x || y !== paneMenu.y) {
+      setPaneMenu({ ...paneMenu, x, y });
+    }
+  }, [paneMenu]);
 
   const mainAreaRef = useRef<HTMLDivElement>(null);
   // 左栏宽度探针：占据第 1 列的 0 高度元素，用于读取当前实际列宽（拖拽起点/键盘步进）
@@ -524,10 +540,8 @@ export function FilesScreen({ isVisible = true, onNavigateHosts, onOpenEditor, o
         closePaneMenu();
         return;
       }
-      // 视口边缘钳制，避免菜单溢出屏幕
-      const x = Math.min(event.clientX, window.innerWidth - 180);
-      const y = Math.min(event.clientY, window.innerHeight - 120);
-      setPaneMenu({ x, y, sessionId });
+      // 先按鼠标位置打开，挂载后由 useLayoutEffect 按菜单实际尺寸夹取视口
+      setPaneMenu({ x: event.clientX, y: event.clientY, sessionId });
     },
     [closePaneMenu, paneMenu?.sessionId],
   );
@@ -545,7 +559,7 @@ export function FilesScreen({ isVisible = true, onNavigateHosts, onOpenEditor, o
         <div className="flex size-12 items-center justify-center rounded-2xl border border-border/60 bg-surface/50 shadow-xs">
           <Columns2 className="size-6 text-foreground-subtle" strokeWidth={1.5} />
         </div>
-        <h3 className="mt-3.5 text-sm font-medium tracking-tight text-foreground">
+        <h3 className="mt-3.5 text-ui-base font-medium tracking-tight text-foreground">
           {t('files.pane.emptyTitle')}
         </h3>
         <p className="mt-1.5 max-w-xs text-ui-xs text-foreground-subtle leading-relaxed">
@@ -797,38 +811,41 @@ export function FilesScreen({ isVisible = true, onNavigateHosts, onOpenEditor, o
       )}
 
       {/* Tab 右键菜单（ZCode 风格）：退出分栏；池中 Tab 置灰不可点 */}
-      {paneMenu ? (
-        <div
-          ref={paneMenuRef}
-          role="menu"
-          style={{ left: paneMenu.x, top: paneMenu.y }}
-          onPointerDown={(event) => event.stopPropagation()}
-          className="fixed z-50 min-w-36 overflow-hidden rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
-        >
-          {(() => {
-            const inPane =
-              paneMenu.sessionId === pane.leftSessionId ||
-              paneMenu.sessionId === pane.rightSessionId;
-            return (
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!inPane}
-                onClick={() => handleExitPane(paneMenu.sessionId)}
-                className={cn(
-                  'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors',
-                  inPane
-                    ? 'hover:bg-menu-hover'
-                    : 'cursor-not-allowed opacity-40',
-                )}
-              >
-                <Columns2 className="size-3.5" />
-                <span>{t('files.pane.exitPane')}</span>
-              </button>
-            );
-          })()}
-        </div>
-      ) : null}
+      {paneMenu
+        ? createPortal(
+            <div
+              ref={paneMenuRef}
+              role="menu"
+              style={{ left: paneMenu.x, top: paneMenu.y }}
+              onPointerDown={(event) => event.stopPropagation()}
+              className="fixed z-[120] max-h-[calc(100vh-16px)] min-w-36 overflow-y-auto rounded-lg border border-border bg-menu p-1 text-ui-sm text-foreground shadow-lg"
+            >
+              {(() => {
+                const inPane =
+                  paneMenu.sessionId === pane.leftSessionId ||
+                  paneMenu.sessionId === pane.rightSessionId;
+                return (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!inPane}
+                    onClick={() => handleExitPane(paneMenu.sessionId)}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors',
+                      inPane
+                        ? 'hover:bg-menu-hover'
+                        : 'cursor-not-allowed opacity-40',
+                    )}
+                  >
+                    <Columns2 className="size-3.5" />
+                    <span>{t('files.pane.exitPane')}</span>
+                  </button>
+                );
+              })()}
+            </div>,
+            document.body,
+          )
+        : null}
 
       {/* 本地 JAR / WAR 结构透视与反编译模态框 */}
       {localJarTarget && (

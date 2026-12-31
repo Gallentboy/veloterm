@@ -32,10 +32,13 @@
     "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
   --text-ui-xl: calc(var(--ui-font-size) + 4px);
   --text-ui-lg: calc(var(--ui-font-size) + 2px);
+  --text-ui-md: calc(var(--ui-font-size) + 1px);
   --text-ui-base: var(--ui-font-size);
   --text-ui-caption: calc(var(--ui-font-size) - 1px);
   --text-ui-sm: calc(var(--ui-font-size) - 2px);
   --text-ui-xs: calc(var(--ui-font-size) - 4px);
+  --text-ui-2xs: calc(var(--ui-font-size) - 3px);
+  --text-ui-3xs: calc(var(--ui-font-size) - 5px);
 
   /* ===== 浅色（Zai Light 光谱）===== */
   --color-background: #f8f8f8;
@@ -67,6 +70,13 @@
   --color-foreground-subtle: color-mix(in oklab, var(--color-foreground) 60%, transparent);
   --color-foreground-subtlest: color-mix(in oklab, var(--color-foreground) 40%, transparent);
   --color-foreground-inverse: #ffffff;
+  --color-foreground-subtler: color-mix(in oklab, var(--color-foreground) 50%, transparent);
+  /* muted / info 语义别名：映射到既有主题 token（secondary / foreground-subtle /
+   * terminal-blue），深浅色与各主题预置自动跟随，消费方可直接用 bg-muted/40、
+   * text-muted-foreground、text-info 等 shadcn 风格类名 */
+  --color-muted: var(--color-secondary);
+  --color-muted-foreground: var(--color-foreground-subtle);
+  --color-info: var(--color-terminal-blue);
   --color-success: #1e8a3e;
   --color-success-foreground: #ffffff;
   --color-warning: #e07b00;
@@ -148,6 +158,7 @@ html[data-platform]:not([data-platform="macos"]):not([data-platform="ios"]) {
   --color-foreground-subtle: color-mix(in oklab, var(--color-foreground) 60%, transparent);
   --color-foreground-subtlest: color-mix(in oklab, var(--color-foreground) 30%, transparent);
   --color-foreground-inverse: #000000;
+  --color-foreground-subtler: color-mix(in oklab, var(--color-foreground) 45%, transparent);
   --color-success: #46bf72;
   --color-success-foreground: #000000;
   --color-warning: #ff8a30;
@@ -405,6 +416,21 @@ body {
   font-size: var(--text-ui-base);
   /* 不设 -webkit-font-smoothing：ZCode 未设置该属性，macOS 默认次像素抗锯齿
    * （antialiased 会让全局字形细一档，与 ZCode 并排对比时观感差异明显） */
+}
+
+/*
+ * 隐藏原生 number 输入框的上下步进按钮（跨平台）：应用内数值字段统一为主题化
+ * 输入框，原生 spinner 属 WebView 默认 chrome，会破坏深浅主题一致性。
+ */
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 /*

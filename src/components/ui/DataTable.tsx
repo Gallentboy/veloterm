@@ -38,7 +38,10 @@ import {
   CellTooltipPortal,
   useCellTooltip,
 } from '@/components/files/CellTooltip';
+import { writeClipboardText } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
+
+const EMPTY_ROW: string[] = [];
 
 const ROW_HEIGHT = 32;
 const OVERSCAN = 8;
@@ -77,7 +80,7 @@ function compareCells(a: string, b: string): number {
 function renderCellContent(cell: string): React.ReactNode {
   if (cell === 'NULL') {
     return (
-      <span className="inline-flex items-center rounded bg-foreground-subtle/10 px-1.5 py-0.5 font-mono text-[10px] tracking-tight text-foreground-subtlest border border-border/30 select-none">
+      <span className="inline-flex items-center rounded bg-foreground-subtle/10 px-1.5 py-0.5 font-mono text-ui-xs tracking-tight text-foreground-subtlest border border-border/30 select-none">
         NULL
       </span>
     );
@@ -107,7 +110,7 @@ function renderCellContent(cell: string): React.ReactNode {
     if (trimmed.length > 2) {
       return (
         <span className="inline-flex items-center gap-1 font-mono text-ui-xs">
-          <span className="rounded bg-terminal-cyan/15 px-1 py-0.2 text-[9px] font-bold text-terminal-cyan border border-terminal-cyan/20 select-none">
+          <span className="rounded bg-terminal-cyan/15 px-1 py-0.2 text-ui-3xs font-bold text-terminal-cyan border border-terminal-cyan/20 select-none">
             JSON
           </span>
           <span className="truncate">{cell}</span>
@@ -123,6 +126,46 @@ function renderCellContent(cell: string): React.ReactNode {
   );
 }
 
+interface DataTableRowProps {
+  row: string[];
+  rowIndex: number;
+  onCellMouseEnter: (event: React.MouseEvent<HTMLTableCellElement>, text: string) => void;
+  onCellMouseLeave: (event: React.MouseEvent<HTMLTableCellElement>) => void;
+}
+
+/** 单行 memo：单元格 Tooltip 悬停态在 DataTable 顶层更新时，数据未变的可见行跳过重渲 */
+const DataTableRow = memo(function DataTableRow({
+  row,
+  rowIndex,
+  onCellMouseEnter,
+  onCellMouseLeave,
+}: DataTableRowProps) {
+  return (
+    <tr className="h-8 border-b border-border/30 hover:bg-hover/60">
+      <td className="border-r border-border/40 bg-surface/30 px-2 text-center align-middle leading-none text-foreground-subtlest select-none">
+        {rowIndex + 1}
+      </td>
+      {row.map((cell, cIdx) => (
+        <td
+          key={cIdx}
+          onMouseEnter={(e) => onCellMouseEnter(e, cell)}
+          onMouseLeave={onCellMouseLeave}
+          className="border-r border-border/30 px-3 align-middle leading-none text-foreground select-none last:border-r-0"
+        >
+          {/* 单元格空白区不可起选（td select-none），仅内容可选：inline-block 收缩到内容宽 +
+              span select-text 重新开启选中，高亮只盖文本本身 */}
+          <span
+            data-cell-text
+            className="inline-flex max-w-xs items-center truncate select-text"
+          >
+            {renderCellContent(cell)}
+          </span>
+        </td>
+      ))}
+    </tr>
+  );
+});
+
 export const DataTable = memo(function DataTable({
   columns,
   rows,
@@ -137,6 +180,7 @@ export const DataTable = memo(function DataTable({
   const [filterInput, setFilterInput] = useState('');
   const deferredFilter = useDeferredValue(filterInput.trim().toLowerCase());
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   // 鼠标悬停的数据单元格文本 span（Cmd/Ctrl+A 全选的作用目标），null = 不在单元格上
@@ -172,8 +216,15 @@ export const DataTable = memo(function DataTable({
     getSortedRowModel: getSortedRowModel(),
   });
 
-  // 排序 + 过滤后的最终行序（虚拟化的数据源；空过滤串时 globalFilter 短路全过）
-  const processedRows = table.getRowModel().rows.map((r) => r.original);
+  // 排序 + 过滤后的最终行序（虚拟化的数据源；空过滤串时 globalFilter 短路全过）。
+  // table 实例全程稳定（useReactTable 内部用 state 持有），仅在数据/排序/过滤变化时重算，
+  // 避免悬停 Tooltip 等无关重渲染反复重建整张表行数组。
+  const processedRows = useMemo(
+    () => table.getRowModel().rows.map((row) => row.original),
+    // rows/tableColumns/sorting/deferredFilter 是 table 行模型的失效来源（回调只引用 table）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [table, rows, tableColumns, sorting, deferredFilter],
+  );
 
   const virtualizer = useVirtualizer({
     count: processedRows.length,
@@ -189,15 +240,24 @@ export const DataTable = memo(function DataTable({
       ? Math.max(0, virtualizer.getTotalSize() - virtualRows[virtualRows.length - 1]!.end)
       : 0;
 
-  // 数据集变化（新查询）时复位排序与滚动位置
+  // 数据集变化（新查询：列或行数据变化）时复位排序与滚动位置
   useEffect(() => {
     setSorting([]);
     if (containerRef.current) {
       containerRef.current.scrollTop = 0;
     }
-    // DOM scrollTop 置零会触发 virtualizer 的滚动订阅自行重算窗口
+    // DOM scrollTop 置零会触发 virtualizer 的滚动订阅自行重算窗口；
+    // columns/rows 仅作「数据集版本」触发复位，不在 effect 内直接引用
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [columns]);
+  }, [columns, rows]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleScroll = useCallback(
     (_e: React.UIEvent<HTMLDivElement>) => {
@@ -232,13 +292,38 @@ export const DataTable = memo(function DataTable({
   const handleCopy = useCallback(async () => {
     const lines = [columns.join('\t'), ...processedRows.map((r) => r.join('\t'))];
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+      await writeClipboardText(lines.join('\n'));
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch (err) {
       console.warn('Copy failed', err);
     }
   }, [columns, processedRows]);
+
+  // 单元格 hover 委托（稳定回调 + 记录当前 span，供 Cmd/Ctrl+A 全选当前单元格）
+  const handleCellEnter = useCallback(
+    (event: React.MouseEvent<HTMLTableCellElement>, text: string) => {
+      handleCellMouseEnter(event, text);
+      hoveredCellRef.current =
+        event.currentTarget.querySelector<HTMLElement>('[data-cell-text]');
+    },
+    [handleCellMouseEnter],
+  );
+
+  const handleCellLeave = useCallback(
+    (event: React.MouseEvent<HTMLTableCellElement>) => {
+      handleCellMouseLeave();
+      const span = event.currentTarget.querySelector<HTMLElement>('[data-cell-text]');
+      if (hoveredCellRef.current === span) hoveredCellRef.current = null;
+    },
+    [handleCellMouseLeave],
+  );
 
   // 工具栏控件（过滤框 + 复制按钮）：内联条或外置宿主两种落位共用同一份
   const toolbarControls = (
@@ -340,41 +425,15 @@ export const DataTable = memo(function DataTable({
                 <td colSpan={columns.length + 1} />
               </tr>
             ) : null}
-            {virtualRows.map((vr) => {
-              const row = processedRows[vr.index] ?? [];
-              return (
-                <tr key={vr.key} className="h-8 border-b border-border/30 hover:bg-hover/60">
-                  <td className="border-r border-border/40 bg-surface/30 px-2 text-center align-middle leading-none text-foreground-subtlest select-none">
-                    {vr.index + 1}
-                  </td>
-                  {row.map((cell, cIdx) => (
-                    <td
-                      key={cIdx}
-                      onMouseEnter={(e) => {
-                        handleCellMouseEnter(e, cell);
-                        hoveredCellRef.current =
-                          e.currentTarget.querySelector<HTMLElement>('[data-cell-text]');
-                      }}
-                      onMouseLeave={(e) => {
-                        handleCellMouseLeave();
-                        const span = e.currentTarget.querySelector<HTMLElement>('[data-cell-text]');
-                        if (hoveredCellRef.current === span) hoveredCellRef.current = null;
-                      }}
-                      className="border-r border-border/30 px-3 align-middle leading-none text-foreground select-none last:border-r-0"
-                    >
-                      {/* 单元格空白区不可起选（td select-none），仅内容可选：inline-block 收缩到内容宽 +
-                          span select-text 重新开启选中，高亮只盖文本本身 */}
-                      <span
-                        data-cell-text
-                        className="inline-flex max-w-xs items-center truncate select-text"
-                      >
-                        {renderCellContent(cell)}
-                      </span>
-                    </td>
-                  ))}
-                </tr>
-              );
-            })}
+            {virtualRows.map((vr) => (
+              <DataTableRow
+                key={vr.key}
+                row={processedRows[vr.index] ?? EMPTY_ROW}
+                rowIndex={vr.index}
+                onCellMouseEnter={handleCellEnter}
+                onCellMouseLeave={handleCellLeave}
+              />
+            ))}
             {padBottom > 0 ? (
               <tr style={{ height: `${padBottom}px` }}>
                 <td colSpan={columns.length + 1} />
@@ -395,11 +454,11 @@ export const DataTable = memo(function DataTable({
       <div className="flex shrink-0 items-center justify-between border-t border-border/60 bg-surface/40 px-3 py-1.5 text-foreground-subtle select-none">
         {statusFooter ?? (
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle border border-border/40">
+            <span className="inline-flex items-center gap-1 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-ui-2xs text-foreground-subtle border border-border/40">
               <span className="font-semibold text-foreground">{processedRows.length}</span>
               {deferredFilter ? `/${rows.length}` : ''} {t('dataTable.rows', '行')}
             </span>
-            <span className="inline-flex items-center gap-1 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle border border-border/40">
+            <span className="inline-flex items-center gap-1 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-ui-2xs text-foreground-subtle border border-border/40">
               <span className="font-semibold text-foreground">{columns.length}</span> {t('dataTable.columns', '列')}
             </span>
           </div>

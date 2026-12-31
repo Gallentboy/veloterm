@@ -135,8 +135,9 @@ export function RelaysScreen() {
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-ui-sm text-foreground">{record.name}</span>
                 <span className="truncate font-mono text-ui-xs text-foreground-subtle">
-                  {record.host}:{record.port} · {record.transport.toUpperCase()} · key {record.keyId}
-                  {record.certFingerprint ? ' · pin' : ''}
+                  {record.host}:{record.port} · {record.transport.toUpperCase()} ·{' '}
+                  {t('relays.keyShort', '密钥')} {record.keyId}
+                  {record.certFingerprint ? ` · ${t('relays.pinShort', '指纹')}` : ''}
                 </span>
               </div>
               {(() => {

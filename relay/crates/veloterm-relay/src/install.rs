@@ -142,6 +142,88 @@ pub fn detect_distro_pretty_name() -> String {
     "Linux".to_string()
 }
 
+/// 服务用户名/组名合法性：Linux 用户名标准形态（字母/数字/`_`/`-`/`.`，
+/// 不以 `-` 开头，≤32 字符）——防 systemd 单元行注入与 useradd 参数注入。
+fn is_valid_service_user(user: &str) -> bool {
+    !user.is_empty()
+        && user.len() <= 32
+        && !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// 校验 --user（install 入口先校验并拒绝非法名）。
+pub fn validate_service_user(user: &str) -> anyhow::Result<()> {
+    if is_valid_service_user(user) {
+        Ok(())
+    } else {
+        bail!(
+            "非法的服务用户名 '{user}'：只允许字母、数字、'_'、'-'、'.'（不超过 32 字符且不以 '-' 开头）"
+        )
+    }
+}
+
+/// render 的兜底净化：非法字符过滤掉；若结果不可用回落默认用户（正常路径
+/// 已由 validate_service_user 拦截，此处保证 render 自身永不产生注入行）。
+fn sanitize_service_user(user: &str) -> String {
+    let filtered: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .take(32)
+        .collect();
+    if filtered.is_empty() || filtered.starts_with('-') {
+        DEFAULT_SERVICE_USER.to_string()
+    } else {
+        filtered
+    }
+}
+
+/// systemd ExecStart 的路径实参转义：
+/// - 去掉 `\n`/`\r`/`\0`（防换行注入新指令行；install 入口另会直接拒绝）；
+/// - 安全字符集（无空白与 systemd 元字符）原样输出，保持既有单元文本稳定；
+/// - 其余情况双引号包裹，并转义 `\` → `\\`、`"` → `\"`、`%` → `%%`
+///   （systemd specifier）与 `$` → `$$`（systemd 环境变量展开）。
+fn escape_exec_arg(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\n' | '\r' | '\0'))
+        .collect();
+    let safe = !cleaned.is_empty()
+        && cleaned.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | ':' | '@' | ',')
+        });
+    if safe {
+        return cleaned;
+    }
+    let mut out = String::with_capacity(cleaned.len() + 2);
+    out.push('"');
+    for c in cleaned.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// ExecStart 路径的入库前校验：必须 UTF-8、非空、无控制字符（systemd
+/// 单元文本不能承载它们）。
+fn validate_unit_path(path: &Path, what: &str) -> anyhow::Result<()> {
+    let Some(s) = path.to_str() else {
+        bail!("{what} 路径不是有效 UTF-8，无法写入 systemd 单元");
+    };
+    if s.is_empty() || s.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
+        bail!("{what} 路径包含控制字符或为空，无法写入 systemd 单元");
+    }
+    Ok(())
+}
+
 /// 渲染 systemd 单元（纯函数）。加固取「不挡常规部署」的稳妥档：
 /// ProtectSystem=full（/usr /etc 只读——本服务无需写系统目录）+ PrivateTmp 等；
 /// 证书/密钥放任意路径均可读。
@@ -149,8 +231,11 @@ pub fn render_systemd_unit(opts: &InstallOptions) -> String {
     let user_line = if opts.service_user == "root" {
         String::new()
     } else {
-        format!("User={}\nGroup={}\n", opts.service_user, opts.service_user)
+        let user = sanitize_service_user(&opts.service_user);
+        format!("User={user}\nGroup={user}\n")
     };
+    let bin = escape_exec_arg(&opts.bin_dst);
+    let config = escape_exec_arg(&opts.config_dst);
     format!(
         r#"[Unit]
 Description=veloterm SSH relay (VLR2)
@@ -175,8 +260,6 @@ LockPersonality=true
 [Install]
 WantedBy=multi-user.target
 "#,
-        bin = opts.bin_dst.display(),
-        config = opts.config_dst.display(),
     )
 }
 
@@ -230,6 +313,11 @@ pub fn install(opts: &InstallOptions, template_secret_hex: &str) -> anyhow::Resu
     if !cfg!(target_os = "linux") && !opts.dry_run {
         bail!("install 仅支持 Linux（其他平台用 dry-run 预览动作）");
     }
+    // 先校验将写入 systemd 单元的参数：用户名用于 User=/Group= 与 useradd/
+    // chown，路径用于 ExecStart——非法值直接拒绝，不落盘不执行命令
+    validate_service_user(&opts.service_user)?;
+    validate_unit_path(&opts.bin_dst, "二进制安装目标")?;
+    validate_unit_path(&opts.config_dst, "配置安装目标")?;
 
     let distro = detect_distro_pretty_name();
     println!("目标系统：{distro}");
@@ -284,7 +372,18 @@ pub fn install(opts: &InstallOptions, template_secret_hex: &str) -> anyhow::Resu
         if exists {
             println!("服务用户已存在，复用：{user}");
         } else {
-            exec(&["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", user_str], opts.dry_run)?;
+            exec(
+                &[
+                    "useradd",
+                    "--system",
+                    "--no-create-home",
+                    "--shell",
+                    "/usr/sbin/nologin",
+                    "--",
+                    user_str,
+                ],
+                opts.dry_run,
+            )?;
         }
         // 配置目录属主与权限：凭证文件 600
         let dir = opts.config_dst.parent().unwrap_or(Path::new("/etc"));
@@ -416,5 +515,60 @@ mod tests {
     #[test]
     fn uninstall_dry_run_completes() {
         uninstall(&opts_for_test(), true, true).expect("dry-run uninstall should succeed");
+    }
+
+    /// 服务用户名：空白/换行/首字符 '-'/非法字符一律拒绝
+    #[test]
+    fn service_user_validation_rejects_injection() {
+        for bad in ["", "bad user", "bad\nuser", "-o", "a:b", "x=1", "a;b"] {
+            assert!(
+                validate_service_user(bad).is_err(),
+                "非法用户名应被拒: {bad:?}"
+            );
+        }
+        for ok in ["root", "veloterm-relay", "_svc", "user.name"] {
+            assert!(validate_service_user(ok).is_ok(), "合法用户名应通过: {ok}");
+        }
+    }
+
+    /// 单元渲染：恶意用户名不得注入新行；含空格/特殊字符的路径加引号并转义
+    #[test]
+    fn unit_sanitizes_user_and_quotes_paths() {
+        let mut opts = opts_for_test();
+        opts.service_user = "evil\nExecStart=/bin/sh".into();
+        let unit = render_systemd_unit(&opts);
+        assert_eq!(
+            unit.lines().filter(|l| l.starts_with("ExecStart=")).count(),
+            1,
+            "用户名换行不得注入额外 ExecStart 行"
+        );
+        assert!(!unit.contains("User=evil\n"));
+
+        // 含空格路径：双引号包裹
+        opts.service_user = "veloterm-relay".into();
+        opts.bin_dst = PathBuf::from("/opt/my tools/veloterm_relay");
+        opts.config_dst = PathBuf::from("/etc/veloterm/a b.toml");
+        let unit = render_systemd_unit(&opts);
+        assert!(unit.contains(
+            "ExecStart=\"/opt/my tools/veloterm_relay\" --config \"/etc/veloterm/a b.toml\""
+        ));
+
+        // % / $ / " / \ 转义（systemd specifier 与环境变量展开）
+        opts.bin_dst = PathBuf::from("/opt/100% \"q\" $HOME\\x");
+        opts.config_dst = PathBuf::from("/etc/veloterm/relay.toml");
+        let unit = render_systemd_unit(&opts);
+        assert!(
+            unit.contains("ExecStart=\"/opt/100%% \\\"q\\\" $$HOME\\\\x\" --config /etc/veloterm/relay.toml"),
+            "转义结果不符: {unit}"
+        );
+    }
+
+    /// install 入口拒绝非法 --user（dry-run 也不落盘不执行）
+    #[test]
+    fn install_rejects_malicious_user() {
+        let mut opts = opts_for_test();
+        opts.bin_src = std::env::current_exe().unwrap();
+        opts.service_user = "evil\nExecStart=/bin/sh".into();
+        assert!(install(&opts, &"ab".repeat(32)).is_err());
     }
 }

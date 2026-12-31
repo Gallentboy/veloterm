@@ -87,7 +87,11 @@ let registrationSeq = 0;
 let hoveredTargetId: string | null = null;
 /** 原生 Over 的最近一次 CSS 坐标（onHoverChange 附带） */
 let lastOverPosition: DragPosition | null = null;
-let bridgeStarted = false;
+/** 桥接订阅状态：unlisten 保存供诊断/重订阅使用，失败时复位 started */
+const bridgeState: { started: boolean; unlisten: (() => void) | null } = {
+  started: false,
+  unlisten: null,
+};
 /** 会话内拖拽种类记忆：Enter 带确立，Over/Drop 复用（Over 事件不携带 paths，
  * 不能每事件独立推导——否则文件拖拽的 Over 阶段会丢失 kind） */
 let activeDragKind: string | null = null;
@@ -180,62 +184,77 @@ function updateHover(kind: string, position: DragPosition): void {
 
 /** 订阅原生拖放事件（首个目标注册时惰性启动，进程内只订阅一次） */
 function ensureDragDropBridge(): void {
-  if (bridgeStarted || !isTauriRuntime()) return;
-  bridgeStarted = true;
+  if (bridgeState.started || !isTauriRuntime()) return;
+  bridgeState.started = true;
 
-  void getCurrentWebview().onDragDropEvent((event) => {
-    const payload = event.payload;
-    switch (payload.type) {
-      case 'enter': {
-        activeDragKind = currentDragKind(payload.paths);
-        if (!activeDragKind) return;
-        lastOverPosition = toCssPosition(payload.position.x, payload.position.y);
-        updateHover(activeDragKind, lastOverPosition);
-        return;
-      }
-      case 'over': {
-        if (!activeDragKind) return;
-        lastOverPosition = toCssPosition(payload.position.x, payload.position.y);
-        updateHover(activeDragKind, lastOverPosition);
-        return;
-      }
-      case 'drop': {
-        const kind = currentDragKind(payload.paths) ?? activeDragKind;
-        const position = toCssPosition(payload.position.x, payload.position.y);
-        lastOverPosition = position;
-        activeDragKind = null;
-        if (!kind) {
-          clearHover();
-          return;
+  try {
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        switch (payload.type) {
+          case 'enter': {
+            activeDragKind = currentDragKind(payload.paths);
+            if (!activeDragKind) return;
+            lastOverPosition = toCssPosition(payload.position.x, payload.position.y);
+            updateHover(activeDragKind, lastOverPosition);
+            return;
+          }
+          case 'over': {
+            if (!activeDragKind) return;
+            lastOverPosition = toCssPosition(payload.position.x, payload.position.y);
+            updateHover(activeDragKind, lastOverPosition);
+            return;
+          }
+          case 'drop': {
+            const kind = currentDragKind(payload.paths) ?? activeDragKind;
+            const position = toCssPosition(payload.position.x, payload.position.y);
+            lastOverPosition = position;
+            activeDragKind = null;
+            if (!kind) {
+              clearHover();
+              return;
+            }
+            const target = resolveTarget(kind, position);
+            clearHover();
+            if (kind === 'files') {
+              target?.registration.onDrop({
+                kind: 'files',
+                paths: payload.paths,
+                position,
+              });
+            } else if (internalDrag) {
+              target?.registration.onDrop({
+                kind: internalDrag.kind,
+                payload: internalDrag.payload,
+                position,
+              });
+            }
+            // Drop 即拖拽会话结束：页内载荷立即清空（dragend 仍会再次触发 endInternalDrag，幂等）
+            internalDrag = null;
+            lastOverPosition = null;
+            return;
+          }
+          case 'leave': {
+            // 仅清除高亮与会话记忆（拖出窗口后可能再拖回，Enter 会重新确立；
+            // 页内载荷保留，dragend 才是源侧会话终点）
+            clearHover();
+            activeDragKind = null;
+            lastOverPosition = null;
+            return;
+          }
         }
-        const target = resolveTarget(kind, position);
-        clearHover();
-        if (kind === 'files') {
-          target?.registration.onDrop({
-            kind: 'files',
-            paths: payload.paths,
-            position,
-          });
-        } else if (internalDrag) {
-          target?.registration.onDrop({
-            kind: internalDrag.kind,
-            payload: internalDrag.payload,
-            position,
-          });
-        }
-        // Drop 即拖拽会话结束：页内载荷立即清空（dragend 仍会再次触发 endInternalDrag，幂等）
-        internalDrag = null;
-        lastOverPosition = null;
-        return;
-      }
-      case 'leave': {
-        // 仅清除高亮与会话记忆（拖出窗口后可能再拖回，Enter 会重新确立；
-        // 页内载荷保留，dragend 才是源侧会话终点）
-        clearHover();
-        activeDragKind = null;
-        lastOverPosition = null;
-        return;
-      }
-    }
-  });
+      })
+      .then((unlisten) => {
+        bridgeState.unlisten = unlisten;
+      })
+      .catch((error) => {
+        bridgeState.started = false;
+        bridgeState.unlisten = null;
+        console.error('[dragDropService] failed to subscribe native drag-drop events:', error);
+      });
+  } catch (error) {
+    bridgeState.started = false;
+    bridgeState.unlisten = null;
+    console.error('[dragDropService] failed to subscribe native drag-drop events:', error);
+  }
 }

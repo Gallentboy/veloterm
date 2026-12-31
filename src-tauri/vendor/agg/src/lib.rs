@@ -10,6 +10,8 @@ mod timeline;
 
 use std::fmt::{Debug, Display};
 use std::io::{BufRead, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{thread, time::Instant};
 
 use anyhow::{anyhow, Result};
@@ -55,6 +57,9 @@ pub struct Config {
     /// veloterm 补丁 #2：每帧渲染完成的进度回调 (已完成帧数, 总帧数)，
     /// 嵌入方接 UI 进度条；CLI 恒为 None。
     pub progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+    /// veloterm 补丁 #3：渲染取消标志，帧循环每帧渲染前检查，置位即中止并
+    /// 返回 `cancelled` 错误；嵌入方导出界面可即时取消长渲染，CLI 恒为 None。
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for Config {
@@ -79,6 +84,7 @@ impl Default for Config {
             theme: Default::default(),
             show_progress_bar: true,
             progress: None,
+            cancel: None,
         }
     }
 }
@@ -265,7 +271,7 @@ pub fn run<I: BufRead, O: Write + Send>(input: I, output: O, mut config: Config)
     let settings = gifski::Settings {
         width: Some(width as u32),
         height: Some(height as u32),
-        // veloterm 补丁：上游 CLI 为速度写死 fast: true（libimagequant 量化
+        // veloterm 补丁 #1：上游 CLI 为速度写死 fast: true（libimagequant 量化
         // speed 强制 10 = 最低质量档，非首帧全部打折；bg-keep 路径也无条件丢弃
         // 背景象素重要性）。嵌入产品侧用户显式导出、秒级预算内，质量优先改回
         // gifski 缺省 false（quality 本就是缺省 100）
@@ -276,6 +282,13 @@ pub fn run<I: BufRead, O: Write + Send>(input: I, output: O, mut config: Config)
 
     let (collector, writer) = gifski::new(settings)?;
     let start_time = Instant::now();
+    // veloterm 补丁 #3：渲染取消标志（每帧渲染前检查，置位即中止）
+    let cancel = config.cancel.clone();
+    let is_cancelled = || {
+        cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    };
 
     thread::scope(|s| {
         let writer_handle = s.spawn(move || {
@@ -298,7 +311,12 @@ pub fn run<I: BufRead, O: Write + Send>(input: I, output: O, mut config: Config)
             cb(0, count);
         }
 
+        let mut cancelled = false;
         for (i, frame) in frames.into_iter().enumerate() {
+            if is_cancelled() {
+                cancelled = true;
+                break;
+            }
             let image = renderer.render(&frame.snapshot);
             collector.add_frame_rgba(i, image, frame.time + config.last_frame_duration)?;
             if let Some(cb) = progress_cb.as_ref() {
@@ -307,7 +325,13 @@ pub fn run<I: BufRead, O: Write + Send>(input: I, output: O, mut config: Config)
         }
 
         drop(collector);
-        writer_handle.join().unwrap()?;
+        let writer_result = writer_handle.join().unwrap();
+        if cancelled || is_cancelled() {
+            // 取消：writer 因帧不足可能返回错误（如 NoFrames），忽略之，
+            // 统一返回 cancelled 供调用方识别
+            return Err(anyhow!("cancelled"));
+        }
+        writer_result?;
         Result::<()>::Ok(())
     })?;
 

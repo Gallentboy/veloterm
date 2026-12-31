@@ -25,7 +25,12 @@
 /// 无平台差异，macOS 单测直接构造内存流驱动（见 tests）。
 mod pipeline {
     use std::ffi::OsString;
-    use std::io::{BufRead, Write};
+    use std::io::{BufRead, Read, Write};
+
+    /// 单行输入上限（字节）：按行处理需要整行驻留内存，无上限的 read_until
+    /// 碰到没有换行的超大输入（例如多 GB 二进制流）会 OOM。16 MiB 对正常
+    /// 文本/URL 足够宽裕；超限明确报错退出 1，而不是耗尽内存。
+    const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
     /// argv 首元素约定为程序名（与 yq_cmd_main 同一约定），其后为用户参数。
     pub(super) fn run<I, W>(
@@ -40,13 +45,14 @@ mod pipeline {
         I: BufRead,
         W: Write,
     {
-        let mut operands: Vec<String> = Vec::new();
+        // 合法 UTF-8 参数零拷贝借用；非 UTF-8 才回落 lossy 分配（CLI 文本参数
+        // 场景与 yq_impl 同一取舍）
+        let mut operands: Vec<std::borrow::Cow<'_, str>> = Vec::new();
         let mut end_of_flags = false;
         for arg in argv.iter().skip(1) {
-            // CLI 参数场景用 to_string_lossy 折损成 UTF-8（与 yq_impl 同一取舍）
-            let s = arg.to_string_lossy().into_owned();
+            let s = arg.to_string_lossy();
             if !end_of_flags {
-                match s.as_str() {
+                match s.as_ref() {
                     "--" => {
                         end_of_flags = true;
                         continue;
@@ -82,7 +88,7 @@ mod pipeline {
             return code;
         }
         for op in &operands {
-            if op == "-" {
+            if op.as_ref() == "-" {
                 // `-` 操作数读 stdin（GNU 惯例），按出现顺序与其他操作数穿插
                 let code = pump_stdin(input, out, transform, bin);
                 if code != 0 {
@@ -92,7 +98,7 @@ mod pipeline {
             } else {
                 // 写失败（如管道下游已关闭）静默继续，不 panic（比 which 的
                 // println! 更稳：head 截断场景无 panic 噪音）
-                let _ = writeln!(out, "{}", transform(op));
+                let _ = writeln!(out, "{}", transform(op.as_ref()));
             }
         }
         let _ = out.flush();
@@ -107,17 +113,26 @@ mod pipeline {
         transform: fn(&str) -> String,
         bin: &str,
     ) -> i32 {
-        // read_until 按字节读，非 UTF-8 行不报错（lossy 转 UTF-8）
+        // read_until 按字节读，非 UTF-8 行不报错（lossy 转 UTF-8）；每次限制
+        // 最多读 MAX_LINE_BYTES+1 字节，超长行报错而不是无界增长缓冲
         let mut buf: Vec<u8> = Vec::new();
         loop {
             buf.clear();
-            match input.read_until(b'\n', &mut buf) {
+            let mut limited = (&mut *input).take(MAX_LINE_BYTES as u64 + 1);
+            match limited.read_until(b'\n', &mut buf) {
                 Ok(0) => return 0,
                 Ok(_) => {}
                 Err(e) => {
                     eprintln!("{bin}: failed to read standard input: {e}");
                     return 1;
                 }
+            }
+            // 上限 +1 是给行尾换行留位：读到 MAX+1 字节仍未遇换行说明行本身超限
+            if buf.len() > MAX_LINE_BYTES && buf.last() != Some(&b'\n') {
+                eprintln!(
+                    "{bin}: input line exceeds {MAX_LINE_BYTES} byte limit; refusing to buffer unbounded input"
+                );
+                return 1;
             }
             // 文本行语义：剥行尾 \n 与其前紧邻的 \r（Windows CRLF 友好）
             let mut line: &[u8] = &buf;
@@ -127,7 +142,9 @@ mod pipeline {
                     line = &line[..line.len() - 1];
                 }
             }
-            let _ = writeln!(out, "{}", transform(&String::from_utf8_lossy(line)));
+            let text = String::from_utf8_lossy(line);
+            let encoded = transform(&text);
+            let _ = writeln!(out, "{encoded}");
         }
     }
 }

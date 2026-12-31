@@ -254,7 +254,8 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
     }
     if (!queryText) {
       // 无输入时优先展示置顶命令、主机及关键功能页面
-      return pool.sort((a, b) => {
+      //（拷贝后排序：effectiveCategory === 'all' 时 pool 即 allItems，原地 sort 会污染 memo）
+      return [...pool].sort((a, b) => {
         if (a.type === 'command' && a.isPinned && !(b.type === 'command' && b.isPinned)) return -1;
         if (!(a.type === 'command' && a.isPinned) && b.type === 'command' && b.isPinned) return 1;
         return 0;
@@ -388,7 +389,7 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
   const overlay = (
     <div
       className={cn(
-        'z-[80] flex items-start justify-center bg-black/40 backdrop-blur-xs pt-[10vh] px-4',
+        'z-[70] flex items-start justify-center bg-black/25 pt-[10vh] px-4',
         mainContainer ? 'absolute inset-0' : 'fixed inset-0',
       )}
       onClick={onClose}
@@ -450,8 +451,8 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
               <span>{t(cat.labelKey)}</span>
             </button>
           ))}
-          <span className="ml-auto text-[11px] text-foreground-subtlest hidden sm:inline">
-            Tab 切换分类
+          <span className="ml-auto text-ui-2xs text-foreground-subtlest hidden sm:inline">
+            {t('commands.palette.switchCategoryHint', 'Tab 切换分类')}
           </span>
         </div>
 
@@ -513,20 +514,20 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                         </span>
                         {item.envLevel ? (
                           <span
-                            className={cn(
-                              'shrink-0 rounded px-1 py-0.2 font-mono text-[9px] font-bold uppercase',
+                            className={`${cn(
+                              'shrink-0 rounded px-1 py-0.2 font-mono font-bold uppercase',
                               item.envLevel === 'prod'
-                                ? 'bg-red-500/15 text-red-500 border border-red-500/30'
+                                ? 'bg-destructive/15 text-destructive border border-destructive/30'
                                 : item.envLevel === 'staging'
-                                  ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30'
+                                  ? 'bg-warning/15 text-warning border border-warning/30'
                                   : 'bg-surface text-foreground-subtlest border border-border/40',
-                            )}
+                            )} text-ui-3xs`}
                           >
                             {item.envLevel}
                           </span>
                         ) : null}
                       </div>
-                      <div className="truncate font-mono text-[11px] text-foreground-subtle/80">
+                      <div className="truncate font-mono text-ui-2xs text-foreground-subtle/80">
                         {item.subtitle}
                       </div>
                     </div>
@@ -575,18 +576,18 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                     <div className="flex flex-wrap gap-1.5">
                       <span
                         className={cn(
-                          'rounded px-1.5 py-0.5 text-[10px] font-bold uppercase border',
+                          'rounded px-1.5 py-0.5 text-ui-xs font-bold uppercase border',
                           selectedItem.raw.dangerLevel === 'confirm'
                             ? 'bg-warning/15 text-warning border-warning/30'
                             : 'bg-terminal-green/15 text-terminal-green border-terminal-green/30',
                         )}
                       >
-                        {selectedItem.raw.dangerLevel}
+                        {t(`commands.danger.${selectedItem.raw.dangerLevel}`)}
                       </span>
                       {selectedItem.raw.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtle border border-border/40"
+                          className="rounded bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle border border-border/40"
                         >
                           #{tag}
                         </span>
@@ -598,8 +599,8 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                       </p>
                     ) : null}
                     <div className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase font-mono font-semibold tracking-wider text-foreground-subtlest">
-                        Command
+                      <span className="text-ui-xs uppercase font-mono font-semibold tracking-wider text-foreground-subtlest">
+                        {t('commands.palette.fieldCommand', '命令')}
                       </span>
                       <pre className="max-h-36 overflow-auto rounded-lg border border-border/60 bg-surface/60 p-2.5 font-mono text-ui-xs text-foreground whitespace-pre-wrap break-all select-text font-ligatures">
                         {selectedItem.raw.command}
@@ -611,22 +612,22 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                 {selectedItem.type === 'host' && (
                   <div className="flex flex-col gap-2.5 text-ui-xs">
                     <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-border/50 bg-surface/40 p-2.5 font-mono">
-                      <span className="text-foreground-subtlest">Host:</span>
+                      <span className="text-foreground-subtlest">{t('commands.palette.fieldHost', '主机')}:</span>
                       <span className="text-foreground truncate select-text">{selectedItem.raw.host}</span>
-                      <span className="text-foreground-subtlest">Port:</span>
+                      <span className="text-foreground-subtlest">{t('commands.palette.fieldPort', '端口')}:</span>
                       <span className="text-foreground">{selectedItem.raw.port}</span>
-                      <span className="text-foreground-subtlest">User:</span>
+                      <span className="text-foreground-subtlest">{t('commands.palette.fieldUser', '用户')}:</span>
                       <span className="text-foreground select-text">{selectedItem.raw.username}</span>
-                      <span className="text-foreground-subtlest">Auth:</span>
+                      <span className="text-foreground-subtlest">{t('commands.palette.fieldAuth', '认证')}:</span>
                       <span className="text-foreground uppercase">{selectedItem.raw.auth.method}</span>
                       {selectedItem.raw.envLevel ? (
                         <>
-                          <span className="text-foreground-subtlest">Env:</span>
+                          <span className="text-foreground-subtlest">{t('commands.palette.fieldEnv', '环境')}:</span>
                           <span className="flex items-center gap-1.5">
                             {selectedItem.raw.envLevel === 'prod' ? (
-                              <span className="size-1.5 rounded-full bg-red-500 status-pulse-rose" />
+                              <span className="size-1.5 rounded-full bg-destructive status-pulse-rose" />
                             ) : selectedItem.raw.envLevel === 'staging' ? (
-                              <span className="size-1.5 rounded-full bg-amber-500 status-pulse-amber" />
+                              <span className="size-1.5 rounded-full bg-warning status-pulse-amber" />
                             ) : null}
                             <span className="uppercase font-semibold">{selectedItem.raw.envLevel}</span>
                           </span>
@@ -634,7 +635,11 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                       ) : null}
                     </div>
                     <div className="rounded-lg border border-border/40 bg-surface/20 p-2 text-ui-xs text-foreground-subtle">
-                      按 <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-[10px] font-mono">Enter</kbd> 开启终端会话，或按 <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-[10px] font-mono">⌘Enter</kbd> 打开 SFTP 文件管理。
+                      {t('commands.palette.hostHintPrefix', '按')}{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-ui-xs font-mono">Enter</kbd>{' '}
+                      {t('commands.palette.hostHintMid', '开启终端会话，或按')}{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-ui-xs font-mono">⌘Enter</kbd>{' '}
+                      {t('commands.palette.hostHintSuffix', '打开 SFTP 文件管理。')}
                     </div>
                   </div>
                 )}
@@ -642,27 +647,33 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                 {selectedItem.type === 'db' && (
                   <div className="flex flex-col gap-2.5 text-ui-xs">
                     <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-lg border border-border/50 bg-surface/40 p-2.5 font-mono">
-                      <span className="text-foreground-subtlest">Engine:</span>
+                      <span className="text-foreground-subtlest">{t('commands.palette.fieldEngine', '引擎')}:</span>
                       <span className="text-foreground uppercase font-bold text-terminal-blue">{selectedItem.raw.engine}</span>
-                      <span className="text-foreground-subtlest">Host:</span>
+                      <span className="text-foreground-subtlest">{t('commands.palette.fieldHost', '主机')}:</span>
                       <span className="text-foreground select-text">{selectedItem.raw.host}:{selectedItem.raw.port}</span>
                       {selectedItem.raw.database ? (
                         <>
-                          <span className="text-foreground-subtlest">Database:</span>
+                          <span className="text-foreground-subtlest">{t('commands.palette.fieldDatabase', '数据库')}:</span>
                           <span className="text-foreground select-text">{selectedItem.raw.database}</span>
                         </>
                       ) : null}
                       {selectedItem.raw.username ? (
                         <>
-                          <span className="text-foreground-subtlest">User:</span>
+                          <span className="text-foreground-subtlest">{t('commands.palette.fieldUser', '用户')}:</span>
                           <span className="text-foreground select-text">{selectedItem.raw.username}</span>
                         </>
                       ) : null}
-                      <span className="text-foreground-subtlest">Mode:</span>
-                      <span className="text-foreground">{selectedItem.raw.readonly ? '只读 (Read Only)' : '读写 (Read/Write)'}</span>
+                      <span className="text-foreground-subtlest">{t('commands.palette.fieldMode', '模式')}:</span>
+                      <span className="text-foreground">
+                        {selectedItem.raw.readonly
+                          ? t('commands.palette.readOnlyMode', '只读 (Read Only)')
+                          : t('commands.palette.readWriteMode', '读写 (Read/Write)')}
+                      </span>
                     </div>
                     <div className="rounded-lg border border-border/40 bg-surface/20 p-2 text-ui-xs text-foreground-subtle">
-                      按 <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-[10px] font-mono">Enter</kbd> 直达数据库工作台并连接。
+                      {t('commands.palette.dbHintPrefix', '按')}{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-ui-xs font-mono">Enter</kbd>{' '}
+                      {t('commands.palette.dbHintSuffix', '直达数据库工作台并连接。')}
                     </div>
                   </div>
                 )}
@@ -676,7 +687,9 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                       {selectedItem.raw.section.content.slice(0, 360)}...
                     </p>
                     <div className="mt-2 rounded-lg border border-border/40 bg-surface/20 p-2 text-ui-xs text-foreground-subtle">
-                      按 <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-[10px] font-mono">Enter</kbd> 打开使用手册并直达本节。
+                      {t('commands.palette.manualHintPrefix', '按')}{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-ui-xs font-mono">Enter</kbd>{' '}
+                      {t('commands.palette.manualHintSuffix', '打开使用手册并直达本节。')}
                     </div>
                   </div>
                 )}
@@ -684,10 +697,12 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
                 {selectedItem.type === 'navigation' && (
                   <div className="flex flex-col gap-2 text-ui-xs text-foreground-subtle">
                     <p className="leading-relaxed">
-                      快速切换到 {selectedItem.title} 视图。
+                      {t('commands.palette.navDetail', '快速切换到 {{title}} 视图。', { title: selectedItem.title })}
                     </p>
                     <div className="rounded-lg border border-border/40 bg-surface/20 p-2">
-                      按 <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-[10px] font-mono">Enter</kbd> 立即跳转。
+                      {t('commands.palette.navHintPrefix', '按')}{' '}
+                      <kbd className="px-1 py-0.5 rounded bg-surface border border-border text-ui-xs font-mono">Enter</kbd>{' '}
+                      {t('commands.palette.navHintSuffix', '立即跳转。')}
                     </div>
                   </div>
                 )}
@@ -695,8 +710,12 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
             ) : null}
 
             {/* 预览区底部的快捷操作提示 */}
-            <div className="mt-4 pt-2.5 border-t border-border/40 flex items-center justify-between text-[11px] text-foreground-subtlest">
-              <span>{copied ? '✓ 已复制到剪贴板' : '⌥C 复制核心信息'}</span>
+            <div className="mt-4 pt-2.5 border-t border-border/40 flex items-center justify-between text-ui-2xs text-foreground-subtlest">
+              <span>
+                {copied
+                  ? t('commands.palette.copiedHint', '✓ 已复制到剪贴板')
+                  : t('commands.palette.copyHint', '⌥C 复制核心信息')}
+              </span>
               <span>{selectedItem?.type ? selectedItem.type.toUpperCase() : ''}</span>
             </div>
           </div>
@@ -705,19 +724,19 @@ export function CommandPalette({ open, onClose, onNavigate, onOpenManual }: Comm
         {/* 底部操作栏（Raycast Action Bar） */}
         <div className="flex items-center justify-between border-t border-border/50 px-3.5 py-2 text-ui-xs text-foreground-subtle select-none bg-surface/40">
           <div className="flex items-center gap-3">
-            <span>↑↓ 导航</span>
-            <span>Tab 切换分类</span>
-            <span>{filteredItems.length} 个结果</span>
+            <span>{t('commands.palette.navUpDownHint', '↑↓ 导航')}</span>
+            <span>{t('commands.palette.switchCategoryHint', 'Tab 切换分类')}</span>
+            <span>{t('commands.palette.resultCount', '{{count}} 个结果', { count: filteredItems.length })}</span>
           </div>
           <div className="flex items-center gap-2.5">
             {selectedItem?.type === 'host' ? (
               <span className="flex items-center gap-1">
-                <kbd className="px-1.5 py-0.5 rounded bg-surface border border-border text-[10px] font-mono">⌘↵</kbd>
+                <kbd className="px-1.5 py-0.5 rounded bg-surface border border-border text-ui-xs font-mono">⌘↵</kbd>
                 SFTP
               </span>
             ) : null}
             <span className="flex items-center gap-1">
-              <kbd className="px-1.5 py-0.5 rounded bg-surface border border-border text-[10px] font-mono">↵</kbd>
+              <kbd className="px-1.5 py-0.5 rounded bg-surface border border-border text-ui-xs font-mono">↵</kbd>
               {selectedItem?.type === 'command'
                 ? t('commands.palette.send')
                 : t('commands.palette.open', '打开')}

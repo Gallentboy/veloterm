@@ -218,8 +218,10 @@ fn starts_with(candidate: &[u8], prefix: &[u8]) -> bool {
 /// `[\x1b[s|\x1b7]::TRZSZ:TRANSFER:{mode}:{ver}[:{id}][:{port}]\r?\n`
 fn parse_trigger(buf: &[u8]) -> Result<TrszszTrigger, ()> {
     let mut s: &[u8] = buf;
-    // 剥保存光标前缀
-    if s.starts_with(b"\x1b[s") {
+    // 剥保存光标前缀：`\x1b7\x07`（Python 服务端 DECSC+BEL）、`\x1b[s`、
+    // `\x1b7` 裸 DECSC——注意先匹配三字节形态，否则 `\x1b7` 分支会把 BEL
+    // 留在流首导致解析失败
+    if s.starts_with(b"\x1b7\x07") || s.starts_with(b"\x1b[s") {
         s = s.get(3..).ok_or(())?;
     } else if s.starts_with(b"\x1b7") {
         s = s.get(2..).ok_or(())?;
@@ -523,6 +525,29 @@ mod tests {
             }
             other => panic!("expected trigger, got {other:?}"),
         }
+        // Python 服务端形态 \x1b7\x07（DECSC + BEL）：前缀必须整体吞掉
+        let mut d3 = TrszszDetector::new();
+        match d3
+            .feed(b"\x1b7\x07::TRZSZ:TRANSFER:S:1.2.0:1730100000000\r\n")
+        {
+            FeedOutcome::Triggered { display, info, .. } => {
+                assert!(display.is_empty());
+                assert_eq!(info.mode, b'S');
+            }
+            other => panic!("expected trigger, got {other:?}"),
+        }
+        // Python 形态跨 chunk 撕裂（前缀逐字节）
+        let mut d4 = TrszszDetector::new();
+        let py_trigger = b"\x1b7\x07::TRZSZ:TRANSFER:R:1.2.0:1730100000001\r\n";
+        let mut triggered = false;
+        for &b in py_trigger {
+            if let FeedOutcome::Triggered { display, info, .. } = d4.feed(&[b]) {
+                assert!(display.is_empty());
+                assert_eq!(info.mode, b'R');
+                triggered = true;
+            }
+        }
+        assert!(triggered, "python trigger torn across chunks must fire");
     }
 
     #[test]

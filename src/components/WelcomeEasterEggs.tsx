@@ -69,7 +69,7 @@ function useBlink(everyMs: number, closeMs: number) {
 function BuddhaArt() {
   const blink = useBlink(4200, 160);
   return (
-    <div className="flex flex-col font-mono text-[10px] leading-[1.35] text-foreground-subtle sm:text-[11px]">
+    <div className="flex flex-col font-mono text-ui-xs leading-[1.35] text-foreground-subtle sm:text-ui-2xs">
       {BUDDHA_LINES.map((line, i) => (
         <span
           key={i}
@@ -135,7 +135,7 @@ function CowArt() {
   }, []);
   const art = blink ? COW_BLINK_LINES : COW_LINES;
   return (
-    <div className="flex flex-col items-center font-mono text-[10px] leading-[1.35] text-foreground-subtle sm:text-[11px]">
+    <div className="flex flex-col items-center font-mono text-ui-xs leading-[1.35] text-foreground-subtle sm:text-ui-2xs">
       {speechBubble(quote).map((line, i) => (
         <span key={`b${i}`} className="whitespace-pre">
           {line}
@@ -177,7 +177,7 @@ function TrainArt() {
   return (
     // 左右渐隐遮罩：进出场的车体在容器边缘融化而非硬切边
     <div className="welcome-train-mask w-full max-w-2xl overflow-hidden">
-      <div className="welcome-train-track flex flex-col font-mono text-[9px] leading-[1.3] whitespace-pre text-foreground-subtle sm:text-[10px]">
+      <div className="welcome-train-track flex flex-col font-mono text-ui-3xs leading-[1.3] whitespace-pre text-foreground-subtle sm:text-ui-xs">
         {TRAIN_LINES.map((line, i) => (
           <span key={i}>{line}</span>
         ))}
@@ -342,7 +342,7 @@ function TypewriterBanner() {
     // 仅保留逐列打印本身
     // 颜色与彩蛋标题（「VeloTerm · 正在启动」）一致：foreground-subtlest，
     // 随亮/暗主题自动切换
-    <div className="flex flex-col font-mono text-[11px] leading-[1.45] text-foreground-subtlest sm:text-[13px]">
+    <div className="flex flex-col font-mono text-ui-2xs leading-[1.45] text-foreground-subtlest sm:text-ui-caption">
       {banner.map((line, i) => (
         <span key={i} className="whitespace-pre">
           {line.slice(0, cols).padEnd(width)}

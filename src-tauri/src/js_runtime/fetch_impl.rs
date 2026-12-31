@@ -177,7 +177,7 @@ pub fn sync_fetch_cb(
                 req = req.body(body);
             }
 
-            let resp = req.send().await.map_err(|e| format!("连接失败: {e}"))?;
+            let mut resp = req.send().await.map_err(|e| format!("连接失败: {e}"))?;
             let status = resp.status().as_u16();
             let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
             let final_url = resp.url().to_string();
@@ -189,12 +189,35 @@ pub fn sync_fetch_cb(
                 }
             }
 
-            let bytes = resp.bytes().await.map_err(|e| format!("读取响应体失败: {e}"))?;
-            if bytes.len() > MAX_BODY_BYTES {
+            // 流式读取响应体并限制总大小：先看 Content-Length 快速失败，再逐 chunk 累积；
+            // 超限立即中止，不把整个大响应读进内存
+            if let Some(len) = resp.content_length()
+                && len > MAX_BODY_BYTES as u64
+            {
                 return Err(format!("响应体超出 {}MB 限制", MAX_BODY_BYTES / (1024 * 1024)));
             }
+            let mut body: Vec<u8> = Vec::with_capacity(
+                resp.content_length()
+                    .map(|l| l.min(MAX_BODY_BYTES as u64) as usize)
+                    .unwrap_or(0),
+            );
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if body.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
+                            return Err(format!(
+                                "响应体超出 {}MB 限制",
+                                MAX_BODY_BYTES / (1024 * 1024)
+                            ));
+                        }
+                        body.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(e) => return Err(format!("读取响应体失败: {e}")),
+                }
+            }
 
-            Ok::<_, String>((status, status_text, final_url, resp_headers, bytes.to_vec()))
+            Ok::<_, String>((status, status_text, final_url, resp_headers, body))
         };
 
         tokio::select! {

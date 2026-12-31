@@ -239,27 +239,29 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
               </span>
             </ControlHintTooltip>
           </div>
-          <span className="shrink-0 rounded bg-surface/80 px-1 font-mono text-[10px] text-foreground-subtle border border-border/40">
+          <span className="shrink-0 rounded bg-surface/80 px-1 font-mono text-ui-xs text-foreground-subtle border border-border/40">
             {node.scope}
           </span>
           {node.managedFrom ? (
             <ControlHintTooltip title={`${t('maven.managedFrom')}: ${node.managedFrom}`} side="top">
-              <span className="shrink-0 rounded bg-primary/10 px-1 font-mono text-[10px] text-primary border border-primary/20">
+              <span className="shrink-0 rounded bg-primary/10 px-1 font-mono text-ui-xs text-primary border border-primary/20">
                 ⚲ {node.managedFrom}
               </span>
             </ControlHintTooltip>
           ) : null}
           {node.loser ? (
-            <span className="shrink-0 rounded bg-warning/10 px-1 font-mono text-[10px] text-warning border border-warning/20">
-              ✗ {node.conflictWith ? `conflict ${node.conflictWith}` : 'duplicate'}
+            <span className="shrink-0 rounded bg-warning/10 px-1 font-mono text-ui-xs text-warning border border-warning/20">
+              ✗ {node.conflictWith
+                ? t('maven.conflictBadge', { version: node.conflictWith, defaultValue: '冲突 {{version}}' })
+                : t('maven.duplicateBadge', '重复')}
             </span>
           ) : null}
           {cve ? (
             <ControlHintTooltip
-              title={`【${cve.severity}】${cve.name} (${cve.cve})\n${cve.description}\n${t('maven.recommendedFix')}: ${cve.recommendedVersion}`}
+              title={`【${cve.severity}】${t(`maven.cve.${cve.cve}.name`, { defaultValue: cve.name })} (${cve.cve})\n${t(`maven.cve.${cve.cve}.desc`, { defaultValue: cve.description })}\n${t('maven.recommendedFix')}: ${t(`maven.cve.${cve.cve}.rec`, { defaultValue: cve.recommendedVersion })}`}
               side="top"
             >
-              <span className="shrink-0 flex items-center gap-0.5 rounded bg-destructive/15 px-1 font-mono text-[10px] text-destructive border border-destructive/30 font-semibold animate-pulse">
+              <span className="shrink-0 flex items-center gap-0.5 rounded bg-destructive/15 px-1 font-mono text-ui-xs text-destructive border border-destructive/30 font-semibold animate-pulse">
                 <ShieldAlert className="size-2.5" />
                 {cve.cve}
               </span>
@@ -290,7 +292,7 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
           {nodes.length} {t('maven.nodes')} · {totalLosers} {t('maven.conflicts')}
         </span>
         {cveCount > 0 ? (
-          <span className="flex items-center gap-1 rounded bg-destructive/15 px-1.5 py-0.5 font-medium text-destructive border border-destructive/25 text-[11px]">
+          <span className="flex items-center gap-1 rounded bg-destructive/15 px-1.5 py-0.5 font-medium text-destructive border border-destructive/25 text-ui-2xs">
             <ShieldAlert className="size-3" />
             {cveCount} {t('maven.cveVulnerabilities')}
           </span>
@@ -303,7 +305,7 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('maven.searchDependencies')}
-            className="h-6 w-full rounded border border-border/60 bg-input pl-6 pr-6 font-mono text-[11px] text-foreground outline-none placeholder:text-foreground-subtlest focus:border-border-hover"
+            className="h-6 w-full rounded border border-border/60 bg-input pl-6 pr-6 font-mono text-ui-2xs text-foreground outline-none placeholder:text-foreground-subtlest focus:border-border-hover"
           />
           {search ? (
             <Button
@@ -318,7 +320,7 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
         </div>
 
         {query ? (
-          <span className="font-mono text-[11px] text-primary">
+          <span className="font-mono text-ui-2xs text-primary">
             {t('maven.matchesFound', { count: matchedIds.size })}
           </span>
         ) : null}
@@ -329,7 +331,7 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
               variant="outline"
               size="xs"
               onClick={() => setShowExportModal(true)}
-              className="gap-1 text-[11px]"
+              className="gap-1 text-ui-2xs"
             >
               <FileDown className="size-3 text-primary" />
               <span>{t('maven.exportDependencies')}</span>
@@ -366,7 +368,7 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
             <div className="flex items-center gap-1.5 font-medium text-foreground">
               <GitCommitHorizontal className="size-3.5 text-primary" />
               <span>{t('maven.pathToRoot')}</span>
-              <span className="font-mono text-[11px] text-foreground-subtle">
+              <span className="font-mono text-ui-2xs text-foreground-subtle">
                 ({selectedNode.group}:{selectedNode.artifact}:{selectedNode.version})
               </span>
             </div>
@@ -383,23 +385,23 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
           {/* 当前节点引入链路 */}
           <div className="space-y-1.5">
             {selectedCve ? (
-              <div className="rounded border border-destructive/30 bg-destructive/10 p-2 text-[11px] text-destructive">
+              <div className="rounded border border-destructive/30 bg-destructive/10 p-2 text-ui-2xs text-destructive">
                 <div className="flex items-center gap-1.5 font-semibold">
                   <ShieldAlert className="size-3.5 shrink-0" />
                   <span>
-                    {t('maven.cveAlert')}: {selectedCve.name} ({selectedCve.cve}) · {selectedCve.severity}
+                    {t('maven.cveAlert')}: {t(`maven.cve.${selectedCve.cve}.name`, { defaultValue: selectedCve.name })} ({selectedCve.cve}) · {selectedCve.severity}
                   </span>
                 </div>
                 <div className="mt-1 text-foreground-subtle leading-relaxed">
-                  {selectedCve.description}
+                  {t(`maven.cve.${selectedCve.cve}.desc`, { defaultValue: selectedCve.description })}
                 </div>
                 <div className="mt-1 font-mono font-medium text-destructive">
-                  {t('maven.recommendedFix')}: {selectedCve.recommendedVersion}
+                  {t('maven.recommendedFix')}: {t(`maven.cve.${selectedCve.cve}.rec`, { defaultValue: selectedCve.recommendedVersion })}
                 </div>
               </div>
             ) : null}
 
-            <div className="flex flex-wrap items-center gap-1 rounded bg-background/60 p-1.5 border border-border/40 font-mono text-[11px]">
+            <div className="flex flex-wrap items-center gap-1 rounded bg-background/60 p-1.5 border border-border/40 font-mono text-ui-2xs">
               {selectedNode.loser ? (
                 <span className="flex items-center gap-1 font-sans text-warning font-medium mr-1 shrink-0">
                   <AlertTriangle className="size-3" />
@@ -416,7 +418,7 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
                       size="xs"
                       onClick={() => setSelectedId(item.id)}
                       className={cn(
-                        'h-auto px-1 py-0.5 text-[11px] font-normal transition-colors',
+                        'h-auto px-1 py-0.5 text-ui-2xs font-normal transition-colors',
                         isTarget
                           ? item.loser
                             ? 'bg-warning/15 font-semibold text-warning line-through hover:bg-warning/25'
@@ -433,13 +435,13 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
 
             {/* 若是冲突节点，并列展示胜出者链路与决策原因 */}
             {winnerInfo ? (
-              <div className="rounded border border-primary/20 bg-primary/5 p-1.5 text-[11px]">
+              <div className="rounded border border-primary/20 bg-primary/5 p-1.5 text-ui-2xs">
                 <div className="mb-1 flex items-center justify-between text-primary">
                   <span className="flex items-center gap-1 font-medium">
                     <CheckCircle2 className="size-3" />
                     {t('maven.winnerPath')} ({winnerInfo.winner.artifact}:{winnerInfo.winner.version})
                   </span>
-                  <span className="text-[10px] text-foreground-subtlest">
+                  <span className="text-ui-xs text-foreground-subtlest">
                     {t('maven.winnerReason')}
                   </span>
                 </div>
@@ -454,7 +456,7 @@ function MavenTreeInner({ nodes, className }: MavenTreeProps) {
                           size="xs"
                           onClick={() => setSelectedId(item.id)}
                           className={cn(
-                            'h-auto px-1 py-0.5 text-[11px] font-normal transition-colors',
+                            'h-auto px-1 py-0.5 text-ui-2xs font-normal transition-colors',
                             isWinner
                               ? 'bg-primary/20 font-semibold text-primary hover:bg-primary/30'
                               : 'text-foreground-subtle hover:text-foreground',

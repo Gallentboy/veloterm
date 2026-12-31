@@ -531,3 +531,42 @@ pub fn clear_logs(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("清空 WebHook 审计日志失败: {e}"))?;
     Ok(())
 }
+
+/// 按审计日志 id 精确查询（重放历史请求用）
+pub fn get_log(conn: &Connection, id: &str) -> Result<Option<WebhookLog>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, rule_id, rule_name, client_ip, method, path, query_string,
+                    request_headers, request_body, match_status, execution_status,
+                    exit_code, stdout_tail, stderr_tail, duration_ms, created_at
+             FROM webhook_logs
+             WHERE id = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let log = stmt
+        .query_row(params![id], |r| {
+            Ok(WebhookLog {
+                id: r.get(0)?,
+                rule_id: r.get(1)?,
+                rule_name: r.get(2)?,
+                client_ip: r.get(3)?,
+                method: r.get(4)?,
+                path: r.get(5)?,
+                query_string: r.get(6)?,
+                request_headers: r.get(7)?,
+                request_body: r.get(8)?,
+                match_status: r.get(9)?,
+                execution_status: r.get(10)?,
+                exit_code: r.get(11)?,
+                stdout_tail: r.get(12)?,
+                stderr_tail: r.get(13)?,
+                duration_ms: r.get(14)?,
+                created_at: r.get(15)?,
+            })
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    Ok(log)
+}

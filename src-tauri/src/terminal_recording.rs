@@ -13,7 +13,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
@@ -92,7 +92,7 @@ pub async fn export_recording_gif(
         }
     });
     tokio::task::spawn_blocking(move || {
-        render_gif(&path, &cast_content, theme, font_family, Some(progress))
+        render_gif(&path, &cast_content, theme, font_family, Some(progress), None)
     })
     .await
     .map_err(|e| format!("导出任务失败: {e}"))??;
@@ -103,6 +103,7 @@ pub async fn export_recording_gif(
 /// 行高 1.0（xterm 默认，agg 缺省 1.4 偏松）、空闲超 2s 折叠（回放端同阈值）。
 /// v1.9.0 的 swash 文字渲染恒为全档抗锯齿（无档位旋钮），量化质量由树内
 /// 补丁（gifski fast: false）保证。
+/// `cancel` 传入 agg 帧循环（vendor 补丁 #3）：置位后渲染尽快中止并返回错误。
 /// pub(crate)：MP4 导出（gif2mp4.rs）复用本管线先渲染临时 GIF 再转码
 pub(crate) fn render_gif(
     path: &Path,
@@ -110,6 +111,7 @@ pub(crate) fn render_gif(
     theme: Option<String>,
     font_family: Option<String>,
     progress: Option<Box<dyn Fn(u64, u64) + Send>>,
+    cancel: Option<Arc<AtomicBool>>,
 ) -> Result<(), String> {
     let mut config = agg::Config {
         show_progress_bar: false,
@@ -127,6 +129,7 @@ pub(crate) fn render_gif(
         config.theme = Some(agg::Theme::Custom(triplets));
     }
     config.progress = progress;
+    config.cancel = cancel;
     let reader = io::Cursor::new(cast_content.as_bytes());
     let output = fs::File::create(path).map_err(|e| format!("创建文件失败: {e}"))?;
     agg::run(reader, output, config).map_err(|e| format!("生成 GIF 失败: {e}"))
@@ -156,7 +159,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("veloterm-gif-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("out.gif");
-        render_gif(&path, cast, None, None, None).expect("agg 渲染应成功");
+        render_gif(&path, cast, None, None, None, None).expect("agg 渲染应成功");
         let bytes = fs::read(&path).expect("GIF 文件应已写出");
         assert!(bytes.starts_with(b"GIF8"), "产物应为 GIF 魔数，实际头: {:?}", bytes.get(..4));
         assert!(bytes.len() > 100, "GIF 应有实际内容");
@@ -169,6 +172,7 @@ mod tests {
             Some("161616,bdbdbd,363636,ff5c5c,46bf72,ff8a30,4099ff,7b5ce5,42c8c8,adadad,747474,ff9999,87d9a4,ffb26b,80beff,a888f2,8ee5e5,f8f8f8".to_string()),
             Some("Menlo, PingFang SC".to_string()),
             None,
+            None,
         )
         .expect("带主题与字体的渲染应成功");
         assert!(fs::read(&path2).unwrap().starts_with(b"GIF8"));
@@ -179,7 +183,7 @@ mod tests {
         let sink = Arc::clone(&seen);
         let rec = move |done: u64, total: u64| sink.lock().unwrap().push((done, total));
         let path3 = dir.join("out3.gif");
-        render_gif(&path3, cast, None, None, Some(Box::new(rec))).expect("带进度的渲染应成功");
+        render_gif(&path3, cast, None, None, Some(Box::new(rec)), None).expect("带进度的渲染应成功");
         let seen = seen.lock().unwrap();
         let first = seen.first().expect("应至少回调一次");
         assert!(first.0 == 0 && first.1 > 0, "首次回调应为 0/N，实际 {first:?}");
@@ -190,6 +194,28 @@ mod tests {
             seen.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)),
             "进度应严格递增"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 取消标志预先置位：渲染在帧循环首帧前即中止并返回错误（vendor agg 补丁 #3）
+    #[test]
+    fn render_gif_aborts_when_cancelled() {
+        let cast = concat!(
+            "{\"version\":2,\"width\":48,\"height\":4,\"timestamp\":0,",
+            "\"env\":{\"TERM\":\"xterm-256color\"}}\n",
+            "[0.0,\"o\",\"$ echo hi\\r\\n\"]\n",
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "veloterm-gif-cancel-test-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cancelled.gif");
+        let cancel = Arc::new(AtomicBool::new(true));
+        let err = render_gif(&path, cast, None, None, None, Some(cancel))
+            .expect_err("取消位已置应中止渲染");
+        assert!(err.contains("cancelled"), "错误应来自取消，实际: {err}");
 
         let _ = fs::remove_dir_all(&dir);
     }

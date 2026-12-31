@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Database, Plus, X } from 'lucide-react';
 
@@ -13,6 +14,7 @@ import {
   dbConnectionList,
   type DbConnectionRecord,
 } from '@/services/dbConnectionsService';
+import { useAnchoredPanel } from '@/hooks/useAnchoredPanel';
 import { useDismissOnOutsidePointer } from '@/hooks/useDismissOnOutsidePointer';
 import { cn } from '@/lib/utils';
 
@@ -38,10 +40,10 @@ export function DbScreen({ isVisible = true }: { isVisible?: boolean }) {
     tabsRef.current = tabs;
   }, [tabs]);
 
-  // + 号下拉
+  // + 号下拉（tab 栏 overflow-x-auto 会裁剪内联弹层，经 portal + fixed 定位避开裁剪）
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  useDismissOnOutsidePointer(menuOpen, [menuRef], () => setMenuOpen(false));
+  const { anchorRef, panelRef, position, measure } = useAnchoredPanel(menuOpen);
+  useDismissOnOutsidePointer(menuOpen, [anchorRef, panelRef], () => setMenuOpen(false));
 
   const reloadConnections = useCallback(() => {
     void dbConnectionList()
@@ -96,15 +98,15 @@ export function DbScreen({ isVisible = true }: { isVisible?: boolean }) {
   }, []);
 
   const closeTab = (key: number) => {
-    setTabs((current) => {
-      const idx = current.findIndex((tab) => tab.key === key);
-      const next = current.filter((tab) => tab.key !== key);
-      if (key === activeKey) {
-        const neighbor = next[Math.min(idx, next.length - 1)];
-        setActiveKey(neighbor ? neighbor.key : 0);
-      }
-      return next;
-    });
+    const idx = tabs.findIndex((tab) => tab.key === key);
+    if (idx === -1) return;
+    const next = tabs.filter((tab) => tab.key !== key);
+    setTabs(next);
+    tabsRef.current = next;
+    if (key === activeKey) {
+      const neighbor = next[Math.min(idx, next.length - 1)];
+      setActiveKey(neighbor ? neighbor.key : 0);
+    }
   };
 
   const commitRename = () => {
@@ -182,21 +184,32 @@ export function DbScreen({ isVisible = true }: { isVisible?: boolean }) {
           ))}
 
           {/* + 号：下拉选已保存连接（工作台会话必须绑定已保存连接） */}
-          <div ref={menuRef} className="relative shrink-0">
+          <div ref={anchorRef} className="relative shrink-0">
             <button
               type="button"
               aria-label={t('db.newTab')}
               onClick={() => {
                 reloadConnections();
+                if (!menuOpen) measure();
                 setMenuOpen((v) => !v);
               }}
               className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
             >
               <Plus className="size-4" />
             </button>
-            {menuOpen ? (
-              <div className="absolute left-0 top-full z-50 mt-1 min-w-56 overflow-hidden rounded-lg border border-border bg-menu p-1 shadow-lg">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-foreground-subtlest select-none">
+            {menuOpen && position
+              ? createPortal(
+                  <div
+                    ref={panelRef}
+                    style={{
+                      position: 'fixed',
+                      top: position.top,
+                      left: position.left,
+                      minWidth: Math.max(224, position.width),
+                    }}
+                    className="z-[80] overflow-hidden rounded-lg border border-border bg-menu p-1 shadow-lg"
+                  >
+                <div className="px-2 py-1 text-ui-xs font-semibold uppercase tracking-wider text-foreground-subtlest select-none">
                   {t('db.savedConnections')}
                 </div>
                 {connections.length === 0 ? (
@@ -216,7 +229,7 @@ export function DbScreen({ isVisible = true }: { isVisible?: boolean }) {
                     >
                       <Database className="size-3.5 shrink-0 text-terminal-cyan" />
                       <span className="min-w-0 flex-1 truncate">{conn.name}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-foreground-subtlest">
+                      <span className="shrink-0 font-mono text-ui-xs text-foreground-subtlest">
                         {conn.engine === 'oceanbase'
                           ? `${t('dbHosts.engineOceanbase')}${
                               conn.mode
@@ -238,8 +251,10 @@ export function DbScreen({ isVisible = true }: { isVisible?: boolean }) {
                   <ChevronDown className="size-3" />
                   {t('db.goHostsHint')}
                 </div>
-              </div>
-            ) : null}
+                  </div>,
+                  document.body,
+                )
+              : null}
           </div>
         </div>
       </div>

@@ -1,9 +1,9 @@
 //! 本地存储布局：m2 标准（默认）与扁平化。
 //! SNAPSHOT 落盘一律使用 baseVersion 文件名（与 Maven 本地仓库一致，避免时间戳文件无限堆积）。
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
-use crate::maven::model::Coordinate;
+use crate::maven::model::{is_safe_coordinate_component, Coordinate};
 
 /// 存储布局：m2 标准（默认）与扁平化。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -35,6 +35,15 @@ impl std::fmt::Display for Layout {
 }
 
 impl Layout {
+    /// 校验坐标 + 扩展名后生成相对路径（防路径穿越）
+    pub fn rel_path_checked(&self, coord: &Coordinate, file_ext: &str) -> Result<PathBuf, String> {
+        coord.validate().map_err(|e| e.to_string())?;
+        if !is_safe_coordinate_component(file_ext) {
+            return Err(format!("invalid file extension `{file_ext}`"));
+        }
+        Ok(self.rel_path(coord, file_ext))
+    }
+
     /// 某坐标下某文件的相对路径。
     /// `file_ext`：jar/pom/aar…；SNAPSHOT 时文件名用 baseVersion。
     pub fn rel_path(&self, coord: &Coordinate, file_ext: &str) -> PathBuf {
@@ -80,6 +89,43 @@ impl Store {
     pub fn path(&self, coord: &Coordinate, file_ext: &str) -> PathBuf {
         self.root.join(self.layout.rel_path(coord, file_ext))
     }
+
+    /// 安全路径构建：校验坐标/扩展名，并断言最终路径仍在 `root` 之下。
+    /// 写入与下载路径一律走本方法（`path` 仅保留给已校验的内部/测试调用）。
+    pub fn try_path(&self, coord: &Coordinate, file_ext: &str) -> Result<PathBuf, String> {
+        let rel = self.layout.rel_path_checked(coord, file_ext)?;
+        let path = self.root.join(&rel);
+        if !lexical_path_within(&self.root, &path) {
+            return Err(format!(
+                "refusing out-of-root store path: {} -> {}",
+                coord.gav(),
+                path.display()
+            ));
+        }
+        Ok(path)
+    }
+}
+
+/// 词法归一化路径（不访问文件系统）：消除 CurDir 与 ParentDir
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// `path` 是否位于 `root` 之下（词法判定，root 可尚未创建）
+fn lexical_path_within(root: &Path, path: &Path) -> bool {
+    lexical_normalize(path).starts_with(lexical_normalize(root))
 }
 
 #[cfg(test)]

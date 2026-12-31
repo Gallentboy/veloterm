@@ -152,19 +152,19 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
       hosts.map((h) => ({
         value: String(h.id),
         label: h.name,
-        subLabel: `${h.username}@${h.host}:${h.port}`,
+        description: `${h.username}@${h.host}:${h.port}`,
       })),
     [hosts],
   );
 
   const tailLineOptions = useMemo(
     () => [
-      { value: '50', label: '50 lines' },
-      { value: '100', label: '100 lines' },
-      { value: '300', label: '300 lines' },
-      { value: '500', label: '500 lines' },
+      { value: '50', label: t('liveTail.linesN', '{{count}} 行', { count: 50 }) },
+      { value: '100', label: t('liveTail.linesN', '{{count}} 行', { count: 100 }) },
+      { value: '300', label: t('liveTail.linesN', '{{count}} 行', { count: 300 }) },
+      { value: '500', label: t('liveTail.linesN', '{{count}} 行', { count: 500 }) },
     ],
-    [],
+    [t],
   );
 
   useEffect(() => {
@@ -450,10 +450,10 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
             return (
               <div
                 key={target.targetId}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px]',
+                className={`${cn(
+                  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5',
                   getHostBadgeClass(target.hostId),
-                )}
+                )} text-ui-2xs`}
               >
                 <span className={cn('size-1.5 rounded-full', statusColor)} />
                 <span className="font-semibold">{target.hostName}</span>
@@ -488,14 +488,14 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
                 key={lvl}
                 type="button"
                 onClick={() => setLevelFilter(lvl)}
-                className={cn(
-                  'h-6 rounded px-2 text-[11px] font-semibold transition-colors',
+                className={`${cn(
+                  'h-6 rounded px-2 font-semibold transition-colors',
                   levelFilter === lvl
                     ? 'bg-selected text-foreground shadow-xs'
                     : 'text-foreground-subtle hover:bg-hover hover:text-foreground',
-                )}
+                )} text-ui-2xs`}
               >
-                {lvl}
+                {lvl === 'ALL' ? t('liveTail.levelAll', '全部') : lvl}
               </button>
             ))}
           </div>
@@ -507,7 +507,7 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
               placeholder={t('liveTail.filterPlaceholder')}
-              className="h-6 w-52 rounded border border-border/70 bg-background pr-7 pl-6 font-mono text-[11px] outline-none focus:border-accent"
+              className="h-6 w-52 rounded border border-border/70 bg-background pr-7 pl-6 font-mono text-ui-2xs outline-none focus:border-accent"
             />
             <ControlHintTooltip title={t('liveTail.regexMode')} side="bottom">
               <button
@@ -526,18 +526,18 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-foreground-subtle">{t('liveTail.highlightLabel')}</span>
+            <span className="text-ui-2xs text-foreground-subtle">{t('liveTail.highlightLabel')}</span>
             <input
               type="text"
               value={highlightPattern}
               onChange={(e) => setHighlightPattern(e.target.value)}
               placeholder="ERROR|WARN|TraceId"
-              className="h-6 w-56 rounded border border-border/70 bg-background px-2 font-mono text-[11px] outline-none focus:border-accent"
+              className="h-6 w-56 rounded border border-border/70 bg-background px-2 font-mono text-ui-2xs outline-none focus:border-accent"
             />
           </div>
         </div>
 
-        <div className="font-mono text-[11px] text-foreground-subtlest">
+        <div className="font-mono text-ui-2xs text-foreground-subtlest">
           {filteredLogs.length} / {logs.length}
         </div>
       </div>
@@ -550,7 +550,7 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
       ) : null}
 
       {/* 聚合日志时间线 */}
-      <div ref={logViewportRef} className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11.5px] leading-relaxed">
+      <div ref={logViewportRef} className="min-h-0 flex-1 overflow-auto p-3 font-mono text-ui-2xs leading-relaxed">
         {filteredLogs.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-foreground-subtlest">
             <Radio className="size-6 opacity-50" />
@@ -565,12 +565,12 @@ export const LiveTailScreen = memo(function LiveTailScreen() {
                 key={entry.id}
                 className="flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-hover/40"
               >
-                <span className="shrink-0 text-[10.5px] text-foreground-subtlest select-none">
+                <span className="shrink-0 text-ui-xs text-foreground-subtlest select-none">
                   {formatTime(entry.timestampMs)}
                 </span>
                 <span
                   className={cn(
-                    'shrink-0 rounded border px-1.5 py-0 text-[10px] font-semibold',
+                    'shrink-0 rounded border px-1.5 py-0 text-ui-xs font-semibold',
                     getHostBadgeClass(entry.hostId),
                   )}
                 >

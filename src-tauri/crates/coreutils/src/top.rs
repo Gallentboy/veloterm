@@ -59,10 +59,10 @@ impl Default for TopOptions {
 }
 
 fn print_help() {
-    println!(
+    let _ = crate::stdout_write(
         "Usage: top [options]\n\n\
         Options:\n  \
-          -d <seconds>   Specifies the delay between screen updates (default: 2.0)\n  \
+          -d <seconds>   Specifies the delay between screen updates (default: 2.0, minimum: 0.2)\n  \
           -n <number>    Specifies the maximum number of iterations before ending\n  \
           -b             Batch mode operation (suitable for logging/piping)\n  \
           -p <PID>       Monitor only the specified process ID\n  \
@@ -74,64 +74,94 @@ fn print_help() {
           m              Sort by MEM%\n  \
           p              Sort by PID\n  \
           Up/Down, k/j   Scroll process list\n  \
-          Space          Refresh display immediately"
+          Space          Refresh display immediately\n",
     );
 }
 
 fn print_version() {
-    println!("top (veloterm) 0.1.0");
+    let _ = crate::stdout_line("top (veloterm) 0.1.0");
 }
 
-/// 刷新间隔的合法区间（秒）：下限避免忙循环，上限避免 `Duration` 溢出。
-const MIN_DELAY_SECS: f64 = 0.1;
+fn usage_error(msg: &str) -> i32 {
+    eprintln!("top: {msg}");
+    eprintln!("Try 'top --help' for more information.");
+    1
+}
+
+/// 刷新间隔的合法区间（秒）：下限对齐 `sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`
+/// （0.2s——CPU 使用率增量的最小采样窗，低于它 sysinfo 算出的 CPU% 不准；
+/// 旧版 0.1s 下限在 macOS/Linux 上会得到失真的 CPU 数值），上限避免
+/// `Duration` 溢出。
+const MIN_DELAY_SECS: f64 = 0.2;
 const MAX_DELAY_SECS: f64 = 3600.0;
 
-fn parse_args(args: &[OsString]) -> Option<TopOptions> {
+/// 解析返回 `Ok(opts)` 正常执行；`Err(code)` 表示帮助/版本（0）或用法
+/// 错误（1）已处理完毕，直接以该退出码返回。
+fn parse_args(args: &[OsString]) -> Result<TopOptions, i32> {
     let mut opts = TopOptions::default();
     let mut iter = args.iter().map(|s| s.to_string_lossy().into_owned());
+    let mut no_more_flags = false;
 
     while let Some(arg) = iter.next() {
+        if no_more_flags {
+            return Err(usage_error(&format!("unexpected operand '{arg}'")));
+        }
         match arg.as_str() {
+            "--" => {
+                no_more_flags = true;
+            }
             "-h" | "--help" => {
                 print_help();
-                return None;
+                return Err(0);
             }
             "-V" | "--version" => {
                 print_version();
-                return None;
+                return Err(0);
             }
             "-b" => {
                 opts.batch_mode = true;
             }
             "-d" => {
-                if let Some(val) = iter.next()
-                    && let Ok(secs) = val.parse::<f64>()
-                    // inf / NaN 会让 from_secs_f64 panic；非有限值直接忽略，保留默认间隔
-                    && secs.is_finite()
-                {
-                    opts.delay =
-                        Duration::from_secs_f64(secs.clamp(MIN_DELAY_SECS, MAX_DELAY_SECS));
-                }
+                let Some(val) = iter.next() else {
+                    return Err(usage_error("option '-d' requires an argument"));
+                };
+                // inf / NaN 会让 from_secs_f64 panic，非法值报错退出而不是静默用默认值
+                let secs = val
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|s| s.is_finite())
+                    .ok_or_else(|| usage_error(&format!("invalid delay '{val}'")))?;
+                let min_delay = MIN_DELAY_SECS.max(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.as_secs_f64());
+                opts.delay = Duration::from_secs_f64(secs.clamp(min_delay, MAX_DELAY_SECS));
             }
             "-n" => {
-                if let Some(val) = iter.next()
-                    && let Ok(n) = val.parse::<usize>()
-                {
-                    opts.max_iterations = Some(n);
-                }
+                let Some(val) = iter.next() else {
+                    return Err(usage_error("option '-n' requires an argument"));
+                };
+                let n = val
+                    .parse::<usize>()
+                    .map_err(|_| usage_error(&format!("invalid iteration count '{val}'")))?;
+                opts.max_iterations = Some(n);
             }
             "-p" => {
-                if let Some(val) = iter.next()
-                    && let Ok(pid) = val.parse::<u32>()
-                {
-                    opts.filter_pid = Some(pid);
-                }
+                let Some(val) = iter.next() else {
+                    return Err(usage_error("option '-p' requires an argument"));
+                };
+                let pid = val
+                    .parse::<u32>()
+                    .map_err(|_| usage_error(&format!("invalid process id '{val}'")))?;
+                opts.filter_pid = Some(pid);
             }
-            _ => {}
+            arg if arg.starts_with('-') => {
+                return Err(usage_error(&format!("unknown option '{arg}'")));
+            }
+            arg => {
+                return Err(usage_error(&format!("unexpected operand '{arg}'")));
+            }
         }
     }
 
-    Some(opts)
+    Ok(opts)
 }
 
 struct ProcessInfo {
@@ -183,8 +213,9 @@ impl Drop for TerminalGuard {
 }
 
 pub fn run(args: &[OsString]) -> i32 {
-    let Some(opts) = parse_args(args) else {
-        return 0;
+    let opts = match parse_args(args) {
+        Ok(opts) => opts,
+        Err(code) => return code,
     };
 
     let is_term = stdout().is_terminal();
@@ -200,13 +231,14 @@ fn run_batch(opts: TopOptions) -> i32 {
     let max_iter = opts.max_iterations.unwrap_or(1);
 
     for i in 0..max_iter {
-        // 首次采样已由 new_all() 完成；间隔后再采一次，sysinfo 才能算出 CPU 使用率增量
-        std::thread::sleep(Duration::from_millis(150));
+        // 首次采样已由 new_all() 完成；间隔至少 sysinfo 的最小 CPU 采样窗
+        // 后再采一次，sysinfo 才能算出可靠的 CPU 使用率增量
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         refresh_metrics(&mut sys);
 
         let rows = collect_processes(&sys, opts.filter_pid, SortKey::Cpu);
 
-        println!(
+        let summary = format!(
             "top - iteration {}/{} | Mem: {}/{} MB | Swap: {}/{} MB",
             i + 1,
             max_iter,
@@ -215,18 +247,29 @@ fn run_batch(opts: TopOptions) -> i32 {
             sys.used_swap() / (1024 * 1024),
             sys.total_swap() / (1024 * 1024)
         );
-        println!(
+        if crate::stdout_line(&summary).is_err() {
+            return 0;
+        }
+        let header = format!(
             "{:>7} {:>7} {:>6} {:>6} {:>9} {:<8} COMMAND",
             "PID", "PPID", "%CPU", "%MEM", "RSS(MB)", "STAT"
         );
+        if crate::stdout_line(&header).is_err() {
+            return 0;
+        }
         for r in rows.iter().take(20) {
             let rss_mb = r.mem_bytes as f64 / (1024.0 * 1024.0);
-            println!(
+            let line = format!(
                 "{:>7} {:>7} {:>6.1} {:>6.1} {:>9.1} {:<8} {}",
                 r.pid, r.ppid, r.cpu_usage, r.mem_percent, rss_mb, r.status, r.command
             );
+            if crate::stdout_line(&line).is_err() {
+                return 0;
+            }
         }
-        println!();
+        if crate::stdout_write("\n").is_err() {
+            return 0;
+        }
 
         if i + 1 < max_iter {
             std::thread::sleep(opts.delay);
@@ -244,8 +287,9 @@ fn run_interactive(opts: TopOptions) -> i32 {
     let mut scroll_offset: usize = 0;
     let mut iteration: usize = 0;
 
-    // 初始采样：new_all() 已完成首次采集，间隔后再采一次才能得到 CPU 使用率增量
-    std::thread::sleep(Duration::from_millis(100));
+    // 初始采样：new_all() 已完成首次采集，间隔至少 sysinfo 最小 CPU 采样窗
+    // 后再采一次才能得到可靠的 CPU 使用率增量
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     refresh_metrics(&mut sys);
 
     let mut last_refresh = Instant::now();
@@ -516,17 +560,31 @@ fn format_time(secs: u64) -> String {
 mod tests {
     use super::*;
 
-    fn parse(v: &[&str]) -> Option<TopOptions> {
+    fn parse(v: &[&str]) -> Result<TopOptions, i32> {
         let args: Vec<OsString> = v.iter().map(OsString::from).collect();
         parse_args(&args)
     }
 
     #[test]
     fn help_and_version_short_circuit() {
-        assert!(parse(&["-h"]).is_none());
-        assert!(parse(&["--help"]).is_none());
-        assert!(parse(&["-V"]).is_none());
-        assert!(parse(&["--version"]).is_none());
+        assert_eq!(parse(&["-h"]).unwrap_err(), 0);
+        assert_eq!(parse(&["--help"]).unwrap_err(), 0);
+        assert_eq!(parse(&["-V"]).unwrap_err(), 0);
+        assert_eq!(parse(&["--version"]).unwrap_err(), 0);
+    }
+
+    /// 非法/缺失的 -d/-n/-p 值与未知选项必须报错退出 1，不能静默落到默认
+    /// （例如 `top -n abc` 曾静默变成无限交互运行）
+    #[test]
+    fn invalid_options_and_values_rejected() {
+        assert_eq!(parse(&["-n", "abc"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-n"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-d"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-d", "-n", "5"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-p", "abc"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-p"]).unwrap_err(), 1);
+        assert_eq!(parse(&["--veloterm-invalid"]).unwrap_err(), 1);
+        assert_eq!(parse(&["stray"]).unwrap_err(), 1);
     }
 
     #[test]
@@ -540,27 +598,24 @@ mod tests {
 
     #[test]
     fn delay_never_panics_on_non_finite_or_extreme() {
-        // inf / NaN 必须被忽略（from_secs_f64 对它们会 panic），保留默认值
-        assert_eq!(
-            parse(&["-d", "inf"]).unwrap().delay,
-            Duration::from_millis(2000)
-        );
-        assert_eq!(
-            parse(&["-d", "-inf"]).unwrap().delay,
-            Duration::from_millis(2000)
-        );
-        assert_eq!(
-            parse(&["-d", "NaN"]).unwrap().delay,
-            Duration::from_millis(2000)
-        );
-        // 下溢与负数夹到下限
+        // inf / NaN 会让 from_secs_f64 panic，新行为是报错退出 1（不再静默忽略）
+        assert_eq!(parse(&["-d", "inf"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-d", "-inf"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-d", "NaN"]).unwrap_err(), 1);
+        assert_eq!(parse(&["-d", "abc"]).unwrap_err(), 1);
+        // 下溢与负数夹到下限（对齐 sysinfo 最小 CPU 采样窗 200ms）
         assert_eq!(
             parse(&["-d", "0"]).unwrap().delay,
-            Duration::from_millis(100)
+            Duration::from_millis(200)
         );
         assert_eq!(
             parse(&["-d", "-5"]).unwrap().delay,
-            Duration::from_millis(100)
+            Duration::from_millis(200)
+        );
+        // 下限不得小于 sysinfo 的最小 CPU 更新间隔
+        assert!(
+            Duration::from_secs_f64(MIN_DELAY_SECS) >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL,
+            "MIN_DELAY_SECS 必须 ≥ sysinfo::MINIMUM_CPU_UPDATE_INTERVAL"
         );
         // 天文数字夹到上限
         assert_eq!(

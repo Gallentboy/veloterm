@@ -54,7 +54,7 @@ const ENV_ORDER: HostEnvironmentLevel[] = ['dev', 'test', 'staging', 'prod'];
 
 let runSeq = 0;
 
-export function BatchExecScreen() {
+export function BatchExecScreen({ isVisible = true }: { isVisible?: boolean }) {
   const { t } = useTranslation();
   const { hosts, groups, childGroups, hostsInGroup, ungroupedHosts } = useHostsStore();
   const commands = useCommands();
@@ -601,8 +601,8 @@ export function BatchExecScreen() {
         </div>
       </div>
 
-      {/* 输出全文弹窗 */}
-      {viewingResult && viewingHost ? (
+      {/* 输出全文弹窗（切页隐藏时不渲染：Modal 挂 main 容器，隐藏态会浮在其他页面上） */}
+      {isVisible && viewingResult && viewingHost ? (
         <Modal
           title={`${viewingHost.name} · ${viewingResult.status === 'error' ? 'ERROR' : `exit ${viewingResult.exitCode ?? '?'}`}`}
           onClose={() => setViewingHostId(null)}
@@ -629,7 +629,7 @@ export function BatchExecScreen() {
       ) : null}
 
       {/* prod/staging 高危命令拦截（终端同款） */}
-      {safetyModal ? (
+      {isVisible && safetyModal ? (
         <SafetyGuardModal
           isOpen
           command={commandText}

@@ -9,8 +9,8 @@
  *
  * 容量约束：
  * - 单份快照截尾 256KB（在行边界切割，保最近的输出）
- * - 全局最多暂存 16 份（FIFO 淘汰）——用户关闭标签页（非重连）也会走
- *   dispose 存一份，取走或淘汰前一直占内存，必须有上限
+ * - 全局最多暂存 16 份（FIFO 淘汰）——仅重连路径会写快照（关闭 Tab 不写），
+ *   但异常/多会话并发重连仍需要上限兜底
  * - 快照是一次性资产：取走即删，同一会话不会恢复两次
  */
 import { SerializeAddon } from '@xterm/addon-serialize';
@@ -22,7 +22,7 @@ const MAX_ENTRIES = 16;
 const snapshots = new Map<number, string>();
 
 /**
- * 在旧 xterm 实例 dispose 前调用：serialize 缓冲并暂存。
+ * 在旧 xterm 实例 dispose 前调用：serialize 缓冲并暂存（仅重连路径需要）。
  * 任何失败（addon 异常等）只静默放弃快照，绝不阻断销毁流程。
  */
 export function saveSessionSnapshot(sessionId: number, term: Terminal): void {
@@ -48,6 +48,11 @@ export function saveSessionSnapshot(sessionId: number, term: Terminal): void {
   } catch (error) {
     console.warn('[sessionSnapshot] serialize failed:', error);
   }
+}
+
+/** 丢弃指定会话的未消费快照（关闭标签页时清理，避免残留占用内存） */
+export function clearSessionSnapshot(sessionId: number): void {
+  snapshots.delete(sessionId);
 }
 
 /**

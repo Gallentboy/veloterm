@@ -1,5 +1,7 @@
-//! vim（Vim 9.2.1202，C 实现）的内置适配：Windows 上运行时加载 `vim64.dll`
-//!（安装根 `lib/` 子目录），调其 C 导出入口 `VimMain`。
+//! vim（Vim 9.2.1202，C 实现）的内置适配：Windows 上运行时加载 `vim.dll`
+//!（上游 nmake 产物 `vim64.dll` 在 staging 时去架构后缀改名，安装根 `lib/`
+//! 子目录；旧安装位的 `vim64.dll` 保留作升级兼容兜底），调其 C 导出入口
+//! `VimMain`。
 //!
 //! # 为什么是 DLL，而不是像 jq-app 那样 cc 静态链入
 //!
@@ -73,7 +75,8 @@ mod imp {
         let candidates = dll_candidates_for(std::env::current_exe().ok().as_deref());
         let mut tried = Vec::new();
         for path in candidates {
-            // SAFETY：vim64.dll 只含 vim 与静态 CRT，无 DllMain 副作用；
+                    // SAFETY：vim.dll（上游产物 vim64.dll）只含 vim 与静态 CRT，
+                    // 无 DllMain 副作用；
             // LoadLibrary 的 Windows API 调用本身对进程状态无破坏性
             match unsafe { Library::new(&path) } {
                 Ok(lib) => {
@@ -120,8 +123,8 @@ mod imp {
         let cached = VIM_MAIN.get_or_init(load_vim_main);
         let Ok(vim_main) = cached.as_ref().copied() else {
             let msg = cached.as_ref().err().map(String::as_str).unwrap_or("");
-            eprintln!("vim: vim64.dll 不可用（{msg}）");
-            eprintln!("vim64.dll 随安装包分发；开发模式请先运行 node scripts/build-tools.mjs --only vim 构建。");
+            eprintln!("vim: vim.dll 不可用（{msg}）");
+            eprintln!("vim.dll（旧版名 vim64.dll）随安装包分发；开发模式请先运行 node scripts/build-tools.mjs --only vim 构建。");
             return 2;
         };
         // SAFETY：与上游瘦启动器 os_w32exe.c 的调用完全一致（VimMain(0, NULL)），

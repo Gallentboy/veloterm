@@ -17,22 +17,46 @@ use crate::ai::{AiChatMessage, AiProviderRecord, default_provider, get_provider,
 use crate::db::DbPool;
 
 /// 前端执行完工具后回传结果：唤醒对应挂起的 oneshot
+/// key 为发给前端的 todo call_id（带会话唯一前缀 `{session}:{model_call_id}`，
+/// 避免不同会话/并行请求的同名模型 call_id 互相碰撞）。
 static PENDING_TOOL_CALLS: StdMutex<Option<HashMap<String, oneshot::Sender<String>>>> =
     StdMutex::new(None);
 
-fn register_pending(id: String) -> oneshot::Receiver<String> {
+fn register_pending(pending_key: String) -> oneshot::Receiver<String> {
     let (tx, rx) = oneshot::channel();
-    let mut guard = PENDING_TOOL_CALLS.lock().unwrap();
-    guard.get_or_insert_with(HashMap::new).insert(id, tx);
+    let mut guard = PENDING_TOOL_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(HashMap::new).insert(pending_key, tx);
     rx
 }
 
-fn resolve_pending(id: &str, result: String) -> bool {
-    let mut guard = PENDING_TOOL_CALLS.lock().unwrap();
-    if let Some(tx) = guard.as_mut().and_then(|map| map.remove(id)) {
-        return tx.send(result).is_ok();
+fn cancel_pending(pending_key: &str) {
+    let mut guard = PENDING_TOOL_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = guard.as_mut() {
+        map.remove(pending_key);
     }
-    false
+}
+
+fn resolve_pending(id: &str, result: String) -> bool {
+    let sender = {
+        let mut guard = PENDING_TOOL_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_mut().and_then(|map| map.remove(id))
+    };
+    match sender {
+        Some(tx) => tx.send(result).is_ok(),
+        None => false,
+    }
+}
+
+/// 待回传表清理守卫：工具调用等待路径超时/异常/任务取消中止时也能移除条目，
+/// 防止 PENDING_TOOL_CALLS 无限增长（超时的一侧 rx 已 drop，senders 无人消费）。
+struct PendingCleanup(Vec<String>);
+
+impl Drop for PendingCleanup {
+    fn drop(&mut self) {
+        for key in &self.0 {
+            cancel_pending(key);
+        }
+    }
 }
 
 #[tauri::command]
@@ -111,6 +135,7 @@ async fn agent_loop<M>(
     key_index: usize,
     on_chunk: &Channel<AgentChunk>,
     max_turns: usize,
+    secret: &str,
 ) -> Result<(), String>
 where
     M: rig::completion::CompletionModel + Clone,
@@ -119,6 +144,8 @@ where
     use rig::message::{AssistantContent, Message};
 
     let tools = terminal_tool_definitions();
+    // 每次智能体会话唯一的 pending key 前缀（跨会话防碰撞）
+    let session_id = uuid::Uuid::new_v4().to_string();
 
     for _turn in 0..max_turns {
         // rig 的 completion_request(prompt) 只设最后一条消息，
@@ -141,7 +168,10 @@ where
         }
         let request = builder.build();
 
-        let mut stream = model.stream(request).await.map_err(|e| e.to_string())?;
+        let mut stream = model
+            .stream(request)
+            .await
+            .map_err(|e| crate::ai::redact_secret(&e.to_string(), secret))?;
         let mut text_parts: Vec<String> = Vec::new();
         let mut tool_calls: Vec<rig::message::ToolCall> = Vec::new();
 
@@ -163,14 +193,15 @@ where
                 Ok(rig::streaming::StreamedAssistantContent::ToolCallDelta { .. }) => {}
                 Ok(_) => {}
                 Err(e) => {
+                    let msg = crate::ai::redact_secret(&e.to_string(), secret);
                     let _ = on_chunk.send(AgentChunk {
                         delta: None,
                         key_index: None,
-                        error: Some(e.to_string()),
+                        error: Some(msg.clone()),
                         done: true,
                         tool_call: None,
                     });
-                    return Err(e.to_string());
+                    return Err(msg);
                 }
             }
         }
@@ -202,10 +233,19 @@ where
 
         // 逐个推前端执行并等待回传
         let mut receivers = Vec::new();
+        let mut pending_keys = Vec::new();
         for call in &tool_calls {
-            let call_id = call.id.as_str().to_string();
-            let rx = register_pending(call_id.clone());
-            receivers.push((call_id.clone(), call.function.name.clone(), rx));
+            let model_call_id = call.id.as_str().to_string();
+            // 跨会话/跨请求唯一的待回传 key（前端原样回传）
+            let pending_key = format!("{session_id}:{model_call_id}");
+            let rx = register_pending(pending_key.clone());
+            pending_keys.push(pending_key.clone());
+            receivers.push((
+                pending_key.clone(),
+                model_call_id,
+                call.function.name.clone(),
+                rx,
+            ));
 
             let _ = on_chunk.send(AgentChunk {
                 delta: None,
@@ -213,20 +253,28 @@ where
                 error: None,
                 done: false,
                 tool_call: Some(AiToolCallEvent {
-                    call_id,
+                    call_id: pending_key,
                     name: call.function.name.clone(),
                     arguments: call.function.arguments.clone(),
                 }),
             });
         }
+        let _pending_cleanup = PendingCleanup(pending_keys);
 
-        for (call_id, tool_name, rx) in receivers {
+        for (pending_key, model_call_id, tool_name, rx) in receivers {
             let result = match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
                 Ok(Ok(result)) => result,
-                Ok(Err(_)) => "[前端会话已关闭，工具未执行]".to_string(),
-                Err(_) => "[工具执行超时（30s）]".to_string(),
+                Ok(Err(_)) => {
+                    cancel_pending(&pending_key);
+                    "[前端会话已关闭，工具未执行]".to_string()
+                }
+                Err(_) => {
+                    // 超时：立刻移除 pending 条目（rx 已 drop，sender 不再有人消费）
+                    cancel_pending(&pending_key);
+                    "[工具执行超时（30s）]".to_string()
+                }
             };
-            history.push(Message::tool_result(call_id, tool_name, result));
+            history.push(Message::tool_result(model_call_id, tool_name, result));
         }
         // 继续下一轮：模型看到工具结果后决定继续调用还是给出最终文本
     }
@@ -271,7 +319,7 @@ async fn run_agent_provider(
             }
             let client = builder.build().map_err(|e| e.to_string())?;
             let model = client.completion_model(record.model.clone());
-            agent_loop_with_prompt(model, prompt, messages, preamble, key_index, on_chunk).await
+            agent_loop_with_prompt(model, prompt, messages, preamble, key_index, on_chunk, api_key).await
         }
         "anthropic" => {
             use rig::providers::anthropic;
@@ -281,7 +329,7 @@ async fn run_agent_provider(
             }
             let client = builder.build().map_err(|e| e.to_string())?;
             let model = client.completion_model(record.model.clone());
-            agent_loop_with_prompt(model, prompt, messages, preamble, key_index, on_chunk).await
+            agent_loop_with_prompt(model, prompt, messages, preamble, key_index, on_chunk, api_key).await
         }
         "gemini" => {
             use rig::providers::gemini;
@@ -291,7 +339,7 @@ async fn run_agent_provider(
             }
             let client = builder.build().map_err(|e| e.to_string())?;
             let model = client.completion_model(record.model.clone());
-            agent_loop_with_prompt(model, prompt, messages, preamble, key_index, on_chunk).await
+            agent_loop_with_prompt(model, prompt, messages, preamble, key_index, on_chunk, api_key).await
         }
         other => Err(format!("不支持的供应商类型: {other}")),
     }
@@ -305,12 +353,13 @@ async fn agent_loop_with_prompt<M>(
     preamble: Option<String>,
     key_index: usize,
     on_chunk: &Channel<AgentChunk>,
+    secret: &str,
 ) -> Result<(), String>
 where
     M: rig::completion::CompletionModel + Clone,
 {
     history.push(prompt);
-    agent_loop(model, history, preamble, key_index, on_chunk, 8).await
+    agent_loop(model, history, preamble, key_index, on_chunk, 8, secret).await
 }
 
 /// 带工具的 AI 智能体对话（ai_chat 的智能体版）：
@@ -323,10 +372,15 @@ pub async fn ai_agent_chat(
     on_chunk: Channel<AgentChunk>,
     state: State<'_, DbPool>,
 ) -> Result<(), String> {
-    let record = match provider_id {
-        Some(id) => get_provider(&state, id)?,
-        None => default_provider(&state)?.ok_or("尚未配置任何 AI 供应商")?,
-    };
+    let pool = state.inner().clone();
+    let record = tokio::task::spawn_blocking(move || -> Result<AiProviderRecord, String> {
+        match provider_id {
+            Some(id) => get_provider(&pool, id),
+            None => default_provider(&pool)?.ok_or_else(|| "尚未配置任何 AI 供应商".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| format!("读取 AI 供应商配置失败: {e}"))??;
 
     let (key_index, api_key) = pick_key(&record)?;
 
@@ -338,5 +392,7 @@ pub async fn ai_agent_chat(
         tool_call: None,
     });
 
-    run_agent_provider(&record, &api_key, history, preamble, key_index, &on_chunk).await
+    run_agent_provider(&record, &api_key, history, preamble, key_index, &on_chunk)
+        .await
+        .map_err(|e| crate::ai::redact_secret(&e, &api_key))
 }
